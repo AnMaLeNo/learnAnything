@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>learnAnything</title>
+  <link rel="stylesheet" href="vendor/katex/katex.min.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>learnAnything</h1>
+    <select id="choix" aria-label="Parcours" hidden></select>
+    <button id="nouveau" type="button">＋ Parcours</button>
+  </header>
+
+  <form id="creation" hidden>
+    <h2>Nouveau parcours</h2>
+    <label for="nom">Nom</label>
+    <input id="nom" maxlength="80" autocomplete="off" required value="Stage Machine Learning">
+    <label for="objectif">Objectif <span>ce que tu veux être capable de faire ou de comprendre ; tu peux coller une offre entière</span></label>
+    <textarea id="objectif" rows="9" required>Avoir toutes les compétences nécessaires pour réussir l'entretien et décrocher ce stage, alors que je n'ai jamais fait de machine learning.
+
+Machine Learning Engineer Intern — Criteo (Paris ou Grenoble, stage)
+
+Missions : au sein d'une équipe, avec un mentor, concevoir, tester et déployer en production des algorithmes à grande échelle. Identifier des problèmes clés, proposer des solutions, créer des prototypes, suivre les algorithmes de pointe. Collecter et analyser de grands volumes de données. Écrire du code évolutif et prêt pour la production.
+
+Exemples de projets : moteur de recommandation de produits ; prédiction de l'affinité d'un utilisateur pour une catégorie ou une marque avec des modèles de machine learning ; amélioration des modèles en production (feature engineering, modélisation, évaluation offline, tests online) ; extraction d'attributs produits ; équité (fairness) de la publicité pilotée par l'IA.
+
+Profil : dernière année de licence ou de master dans un domaine quantitatif (ingénierie, mathématiques, statistiques, informatique). Traitement des données, techniques d'apprentissage statistique classiques et modernes, implémentation en Python, Scala, Java ou C/C++. Bon niveau d'anglais.</textarea>
+    <label for="depart">Point de départ <span>la toute première chose à apprendre ; le plus bas possible</span></label>
+    <input id="depart" autocomplete="off" required value="Les additions et les multiplications.">
+    <div class="ligne">
+      <button type="submit">Commencer</button>
+      <button type="button" id="annuler" class="discret">Annuler</button>
+    </div>
+    <p id="creation-erreur" class="alerte" hidden></p>
+  </form>
+
+  <nav id="onglets" hidden>
+    <button type="button" data-vue="discussion" class="actif">Discussion</button>
+    <button type="button" data-vue="noeuds">Nœuds <span id="compte"></span></button>
+  </nav>
+
+  <main id="vues" data-vue="discussion" hidden>
+    <section id="discussion">
+      <div id="fil" aria-live="polite"></div>
+      <form id="saisie">
+        <textarea id="texte" rows="1" placeholder="Écris ici…" required></textarea>
+        <button type="submit" id="envoyer">Envoyer</button>
+      </form>
+    </section>
+    <section id="noeuds">
+      <details id="cadre">
+        <summary>Objectif et point de départ</summary>
+        <h3>Objectif</h3>
+        <p id="cadre-objectif"></p>
+        <h3>Point de départ</h3>
+        <p id="cadre-depart"></p>
+      </details>
+      <h2>Notions apprises</h2>
+      <p id="aucun">Chaque notion comprise apparaîtra ici, avec son explication à relire.</p>
+      <ol id="liste"></ol>
+    </section>
+  </main>
+
+  <dialog id="fiche">
+    <header>
+      <h2 id="fiche-titre"></h2>
+      <button type="button" id="fiche-fermer" aria-label="Fermer">✕</button>
+    </header>
+    <div id="fiche-explication" class="rendu"></div>
+  </dialog>
+
+  <p id="panne" class="alerte" hidden></p>
+
+  <script src="vendor/katex/katex.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
