@@ -9,11 +9,12 @@ Quand on peine à apprendre quelque chose, c'est presque toujours qu'une explica
 On crée un **parcours** : un objectif (une offre de stage entière, par exemple) et un point de départ (« les additions et les multiplications »). Un tuteur choisit alors la prochaine notion, l'explique, pose une petite question, et quand elle est comprise l'enregistre comme un **nœud** : un titre et l'explication donnée. Les nœuds se relisent d'un clic, depuis leur liste ou depuis leur nom dans la discussion.
 
 ```
-front/            la page : discussion, nœuds, formulaire d'un nouveau parcours
+front/            la page : discussion, nœuds, formulaire d'un nouveau parcours, micro
 back/
   serveur.py      le serveur HTTP : sert le front, tient les parcours, diffuse les réponses
   parcours.py     les parcours sur le disque
   tuteur.py       lance le tuteur pour chaque message
+  transcription.py   la dictée : fait transcrire un enregistrement par Gemini
 tuteur/           ce qu'on injecte au tuteur, et rien d'autre
   REGLES.md       ses consignes
   noeuds.py       son seul outil : un serveur MCP (lister_noeuds, creer_noeud)
@@ -23,6 +24,12 @@ Le tuteur est un Claude Code sans écran (`claude -p`), lancé par le back à ch
 
 Rien à installer : le back n'emploie que la bibliothèque standard de Python (3.10 ou plus), le front est du JavaScript sans outil de build. Il faut Claude Code, connecté.
 
+### La dictée
+
+Pour parler au lieu de taper : le bouton micro enregistre la voix dans le navigateur (un clic pour commencer, un clic pour finir), le back envoie l'enregistrement à Gemini (`gemini-3.5-transcribe`, le modèle de Google fait pour la transcription), et le texte se pose dans la zone de saisie, où on le relit avant de l'envoyer. Les titres des nœuds du parcours sont donnés au modèle comme vocabulaire attendu. Claude ne reçoit pas d'audio : le tuteur ne voit que le texte, comme s'il avait été tapé.
+
+Il faut une clé d'API Gemini dans `APPRENDRE_GEMINI_CLE` ; sans elle, le bouton n'apparaît pas. La clé reste dans le back : elle ne passe ni au front ni au tuteur. L'enregistrement n'est pas gardé.
+
 ## Lancer en local
 
 ```
@@ -30,7 +37,7 @@ python3 back/serveur.py          # http://127.0.0.1:8420, données dans ./donnee
 python3 -m unittest discover tests
 ```
 
-Réglages, par l'environnement : `APPRENDRE_DONNEES`, `APPRENDRE_ECOUTE`, `APPRENDRE_PORT`, `APPRENDRE_CLAUDE` (le binaire de Claude Code), `APPRENDRE_MODELE` (défaut `opus`), `APPRENDRE_EFFORT`.
+Réglages, par l'environnement : `APPRENDRE_DONNEES`, `APPRENDRE_ECOUTE`, `APPRENDRE_PORT`, `APPRENDRE_CLAUDE` (le binaire de Claude Code), `APPRENDRE_MODELE` (défaut `opus`), `APPRENDRE_EFFORT`. Pour la dictée : `APPRENDRE_GEMINI_CLE`, et au besoin `APPRENDRE_TRANSCRIPTION_MODELE`, `APPRENDRE_TRANSCRIPTION_LANGUE` (défaut `fr-FR`), `APPRENDRE_TRANSCRIPTION_MODE` (`smart`, sans les hésitations, ou `verbatim`).
 
 Le serveur ne gère pas de comptes : il est fait pour une personne, derrière un proxy qui garde la porte.
 

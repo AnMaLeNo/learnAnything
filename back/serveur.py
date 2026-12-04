@@ -7,6 +7,7 @@
     GET  /api/parcours/<id>              sa conversation, ses nœuds, et s'il est en train de répondre
     POST /api/parcours/<id>/messages     {"texte": …} : envoie un message au tuteur ; la réponse arrive
                                          au fil de l'eau (text/event-stream, un événement JSON par ligne « data: »)
+    POST /api/parcours/<id>/transcription   un enregistrement de la voix (Content-Type: audio/…) : rend {"texte": …}
 
 Réglages, par l'environnement :
     APPRENDRE_DONNEES   dossier des données (défaut : ./donnees)
@@ -14,6 +15,7 @@ Réglages, par l'environnement :
     APPRENDRE_PORT      port (défaut : 8420)
     APPRENDRE_MODELE    modèle du tuteur (défaut : opus)
     APPRENDRE_EFFORT    niveau de raisonnement du tuteur (low, medium, high…)
+    APPRENDRE_GEMINI_CLE   clé d'API Gemini, pour la dictée (voir transcription.py) ; sans elle, pas de micro
 
 Aucune dépendance hors de la bibliothèque standard. Le serveur ne gère pas de
 comptes : il est fait pour une personne, derrière un proxy qui garde la porte.
@@ -27,6 +29,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import transcription  # noqa: E402
 import tuteur  # noqa: E402
 from parcours import Depot, Introuvable  # noqa: E402
 
@@ -76,9 +79,10 @@ class Tour:
 
 
 class Application:
-    def __init__(self, donnees, repondre=tuteur.repondre):
+    def __init__(self, donnees, repondre=tuteur.repondre, transcrire=None):
         self.depot = Depot(donnees)
         self.repondre = repondre
+        self.transcrire = transcrire  # None : pas de dictée sur cette installation
         self.tours = {}  # parcours en train de répondre → Tour
         self.verrou = threading.Lock()
 
@@ -179,7 +183,7 @@ class Requete(BaseHTTPRequestHandler):
                 return
             s = self.segments()
             if s == ["api", "parcours"]:
-                return self.json(200, {"parcours": app.depot.lister()})
+                return self.json(200, {"parcours": app.depot.lister(), "dictee": app.transcrire is not None})
             if len(s) == 3 and s[:2] == ["api", "parcours"]:
                 return self.json(
                     200,
@@ -212,11 +216,34 @@ class Requete(BaseHTTPRequestHandler):
                 if tour is None:
                     return self.erreur(409, "Le tuteur est déjà en train de répondre.")
                 return self.diffuser(tour)
+            if len(s) == 4 and s[:2] == ["api", "parcours"] and s[3] == "transcription":
+                return self.dicter(s[2])
             self.erreur(404, "Introuvable.")
         except Introuvable:
             self.erreur(404, "Ce parcours n'existe pas.")
         except ValueError as e:
             self.erreur(400, str(e))
+
+    def dicter(self, identifiant):
+        """Transcrit l'enregistrement reçu. Les titres des nœuds du parcours servent de vocabulaire attendu."""
+        app = self.application
+        if app.transcrire is None:
+            return self.erreur(503, "La dictée n'est pas réglée sur ce serveur.")
+        titres = [n["titre"] for n in app.depot.noeuds(identifiant)]
+        # Un type audio/… déclaré, comme le JSON ailleurs : un autre site ne peut pas poster ici.
+        genre = transcription.genre_connu(self.headers.get("Content-Type"))
+        if not genre:
+            return self.erreur(415, "Cet enregistrement n'est pas dans un format accepté.")
+        taille = int(self.headers.get("Content-Length") or 0)
+        if taille > transcription.TAILLE_MAX:
+            return self.erreur(413, "L'enregistrement est trop long.")
+        audio = self.rfile.read(taille)
+        if not audio:
+            return self.erreur(400, "L'enregistrement est vide.")
+        try:
+            return self.json(200, {"texte": app.transcrire(audio, genre, titres)})
+        except transcription.Echec as e:
+            return self.erreur(502, str(e))
 
     def diffuser(self, tour):
         self.send_response(200)
@@ -237,8 +264,8 @@ class Requete(BaseHTTPRequestHandler):
             pass  # le navigateur est parti : le tour continue sans lui
 
 
-def servir(donnees, ecoute, port, repondre=tuteur.repondre):
-    application = Application(donnees, repondre)
+def servir(donnees, ecoute, port, repondre=tuteur.repondre, transcrire=None):
+    application = Application(donnees, repondre, transcrire)
     serveur = ThreadingHTTPServer((ecoute, port), type("Requete", (Requete,), {"application": application}))
     serveur.daemon_threads = True
     return serveur
@@ -248,8 +275,13 @@ def main():
     donnees = os.environ.get("APPRENDRE_DONNEES", "donnees")
     ecoute = os.environ.get("APPRENDRE_ECOUTE", "127.0.0.1")
     port = int(os.environ.get("APPRENDRE_PORT", "8420"))
-    serveur = servir(donnees, ecoute, port)
-    print(f"learnAnything écoute sur http://{ecoute}:{port} (données : {os.path.abspath(donnees)})", flush=True)
+    dictee = transcription.transcrire if transcription.configuree() else None
+    serveur = servir(donnees, ecoute, port, transcrire=dictee)
+    print(
+        f"learnAnything écoute sur http://{ecoute}:{port} (données : {os.path.abspath(donnees)} ; "
+        f"dictée : {'oui' if dictee else 'non, pas de clé Gemini'})",
+        flush=True,
+    )
     try:
         serveur.serve_forever()
     except KeyboardInterrupt:

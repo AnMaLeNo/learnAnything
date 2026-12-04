@@ -341,7 +341,8 @@ async function ouvrir(identifiant, avertissement) {
 }
 
 async function demarrer() {
-  const { parcours } = await api("api/parcours");
+  const { parcours, dictee } = await api("api/parcours");
+  micro.hidden = !dictee || !navigator.mediaDevices || !window.MediaRecorder;
   const choix = $("choix");
   choix.textContent = "";
   for (const p of parcours) choix.add(new Option(p.nom, p.id));
@@ -398,6 +399,88 @@ $("saisie").addEventListener("submit", (e) => {
   saisie.value = "";
   ajuster();
   envoyer(texte);
+});
+
+// ------------------------------------------------------------------ Dictée
+// Le micro enregistre la voix, le back la fait transcrire, et le texte se pose dans la zone de
+// saisie : on le relit avant de l'envoyer. Un clic pour commencer, un clic pour finir.
+
+const micro = $("micro");
+let prise = null; // l'enregistrement en cours : { enregistreur, minuteur }
+
+function noteDictee(message) {
+  $("dictee-note").hidden = !message;
+  $("dictee-note").textContent = message || "";
+}
+
+function etatMicro(etat, temps) {
+  micro.dataset.etat = etat; // repos, ecoute ou transcrit
+  micro.disabled = etat === "transcrit";
+  micro.title = etat === "ecoute" ? "Arrêter et transcrire" : etat === "transcrit" ? "Transcription…" : "Dicter";
+  micro.setAttribute("aria-label", micro.title);
+  $("micro-temps").textContent = temps || "";
+}
+
+async function commencerDictee() {
+  noteDictee("");
+  micro.disabled = true; // le temps que le navigateur demande l'accord et ouvre le micro
+  let flux;
+  try {
+    flux = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    micro.disabled = false;
+    return noteDictee(e.name === "NotAllowedError"
+      ? "Le micro est refusé pour ce site : autorise-le dans les réglages du navigateur."
+      : `Pas de micro utilisable : ${e.message}`);
+  }
+  const genre = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"].find((g) => MediaRecorder.isTypeSupported(g));
+  const enregistreur = new MediaRecorder(flux, genre ? { mimeType: genre } : {});
+  const morceaux = [];
+  const debut = Date.now();
+  enregistreur.addEventListener("dataavailable", (e) => { if (e.data.size) morceaux.push(e.data); });
+  enregistreur.addEventListener("stop", () => {
+    flux.getTracks().forEach((piste) => piste.stop()); // rend le micro : le témoin du navigateur s'éteint
+    clearInterval(prise.minuteur);
+    prise = null;
+    transcrireDictee(new Blob(morceaux, { type: enregistreur.mimeType || genre || "audio/webm" }));
+  });
+  const minuteur = setInterval(() => {
+    const s = Math.floor((Date.now() - debut) / 1000);
+    etatMicro("ecoute", `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`);
+  }, 500);
+  prise = { enregistreur, minuteur };
+  etatMicro("ecoute", "0:00");
+  enregistreur.start();
+}
+
+async function transcrireDictee(audio) {
+  if (!audio.size || !courant) return etatMicro("repos");
+  etatMicro("transcrit");
+  try {
+    const reponse = await fetch(`api/parcours/${courant}/transcription`, {
+      method: "POST",
+      headers: { "Content-Type": audio.type },
+      body: audio,
+    });
+    const donnees = await reponse.json();
+    if (!reponse.ok) throw new Error(donnees.erreur || `Erreur ${reponse.status}`);
+    const dit = (donnees.texte || "").trim();
+    if (!dit) noteDictee("Je n'ai rien entendu.");
+    else {
+      const avant = saisie.value.trimEnd();
+      saisie.value = avant ? `${avant} ${dit}` : dit;
+      ajuster();
+      if (!matchMedia("(pointer: coarse)").matches) saisie.focus();
+    }
+  } catch (e) {
+    noteDictee(`La transcription a échoué : ${e.message}`);
+  }
+  etatMicro("repos");
+}
+
+micro.addEventListener("click", () => {
+  if (prise) prise.enregistreur.stop();
+  else if (micro.dataset.etat === "repos") commencerDictee();
 });
 
 demarrer().catch((e) => {

@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "back"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tuteur"))
 import noeuds  # noqa: E402
 import serveur  # noqa: E402
+import transcription  # noqa: E402
 import tuteur  # noqa: E402
 
 
@@ -30,9 +31,17 @@ def faux_tuteur(dossier, meta, texte):
 
 
 class ServeurTest(unittest.TestCase):
+    def fausse_dictee(self, audio, genre, vocabulaire):
+        """À la place de Gemini : note ce qu'elle reçoit et rend un texte."""
+        self.dictees.append((audio, genre, list(vocabulaire)))
+        if audio == b"panne":
+            raise transcription.Echec("Gemini ne répond pas.")
+        return "Bonjour le tuteur."
+
     def setUp(self):
         self.donnees = tempfile.TemporaryDirectory()
-        self.serveur = serveur.servir(self.donnees.name, "127.0.0.1", 0, faux_tuteur)
+        self.dictees = []
+        self.serveur = serveur.servir(self.donnees.name, "127.0.0.1", 0, faux_tuteur, self.fausse_dictee)
         self.base = f"http://127.0.0.1:{self.serveur.server_address[1]}"
         threading.Thread(target=self.serveur.serve_forever, daemon=True).start()
 
@@ -44,7 +53,7 @@ class ServeurTest(unittest.TestCase):
     def appel(self, chemin, corps=None, genre="application/json"):
         requete = urllib.request.Request(self.base + chemin)
         if corps is not None:
-            requete.data = json.dumps(corps).encode()
+            requete.data = corps if isinstance(corps, bytes) else json.dumps(corps).encode()
             requete.add_header("Content-Type", genre)
         try:
             with urllib.request.urlopen(requete, timeout=10) as r:
@@ -72,7 +81,7 @@ class ServeurTest(unittest.TestCase):
             self.assertEqual(self.appel(chemin)[0], 404, chemin)
 
     def test_parcours_et_conversation(self):
-        self.assertEqual(json.loads(self.appel("/api/parcours")[2]), {"parcours": []})
+        self.assertEqual(json.loads(self.appel("/api/parcours")[2]), {"parcours": [], "dictee": True})
         identifiant = self.creer()
         self.assertEqual(identifiant, "stage-ml")
         self.assertEqual(self.creer(), "stage-ml-2")
@@ -109,6 +118,25 @@ class ServeurTest(unittest.TestCase):
         self.assertEqual(self.appel("/api/parcours/inconnu/messages", {"texte": "x"})[0], 404)
 
 
+    def test_dictee(self):
+        identifiant = self.creer()
+        self.parler(identifiant, "gradient")
+        chemin = f"/api/parcours/{identifiant}/transcription"
+        code, _, corps = self.appel(chemin, b"\x1aE\xdf\xa3du son", "audio/webm;codecs=opus")
+        self.assertEqual((code, json.loads(corps)), (200, {"texte": "Bonjour le tuteur."}))
+        # L'enregistrement arrive tel quel, et les titres des nœuds servent de vocabulaire.
+        self.assertEqual(self.dictees, [(b"\x1aE\xdf\xa3du son", "audio/webm", ["Notion de gradient"])])
+        self.assertEqual(self.appel(chemin, b"son", "audio/mp4")[0], 200)
+        self.assertEqual(self.dictees[-1][1], "audio/m4a")
+
+        self.assertEqual(self.appel(chemin, b"", "audio/webm")[0], 400)
+        self.assertEqual(self.appel(chemin, {"texte": "x"})[0], 415)
+        self.assertEqual(self.appel(chemin, b"son", "text/plain")[0], 415)
+        self.assertEqual(self.appel("/api/parcours/absent/transcription", b"son", "audio/webm")[0], 404)
+        code, _, corps = self.appel(chemin, b"panne", "audio/webm")
+        self.assertEqual((code, json.loads(corps)), (502, {"erreur": "Gemini ne répond pas."}))
+
+
 class TourTest(unittest.TestCase):
     def test_un_signe_de_vie_quand_rien_n_arrive(self):
         tour = serveur.Tour()
@@ -134,6 +162,48 @@ class ConsignesTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--tools") + 1], "")
         self.assertEqual(cmd[cmd.index("--resume") + 1], "abc")
         self.assertNotIn("--resume", tuteur.commande("/donnees/parcours/x", None))
+
+
+class TranscriptionTest(unittest.TestCase):
+    def test_demande_a_gemini(self):
+        os.environ["APPRENDRE_GEMINI_CLE"] = "cle-d-essai"
+        self.addCleanup(os.environ.pop, "APPRENDRE_GEMINI_CLE")
+        demande = transcription.requete(b"son", "audio/webm", ["Le gradient", " Le  gradient ", "", "La sigmoïde"])
+        self.assertEqual(demande["model"], "gemini-3.5-transcribe")
+        self.assertEqual(demande["input"], [{"type": "audio", "data": "c29u", "mime_type": "audio/webm"}])
+        self.assertEqual(
+            demande["generation_config"]["transcription_config"],
+            {"mode": "smart", "language_codes": ["fr-FR"], "custom_vocabulary": ["Le gradient", "La sigmoïde"]},
+        )
+        self.assertNotIn("custom_vocabulary", transcription.requete(b"son", "audio/webm")["generation_config"]["transcription_config"])
+        reponse = {"id": "i", "status": "completed", "steps": [{"type": "model_output", "content": [{"text": " Bonjour. "}]}]}
+        self.assertEqual(transcription.texte_de(reponse), "Bonjour.")
+        self.assertEqual(transcription.texte_de({"status": "completed"}), "")
+        # La clé de Gemini reste au back : le tuteur ne la reçoit pas.
+        self.assertNotIn("APPRENDRE_GEMINI_CLE", tuteur.environnement())
+
+
+class SansDicteeTest(unittest.TestCase):
+    """Sans clé Gemini, le front n'affiche pas de micro et le back refuse les enregistrements."""
+
+    def test_sans_dictee(self):
+        with tempfile.TemporaryDirectory() as donnees:
+            app = serveur.Application(donnees, faux_tuteur)
+            self.assertIsNone(app.transcrire)
+            sans = serveur.servir(donnees, "127.0.0.1", 0, faux_tuteur)
+            threading.Thread(target=sans.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{sans.server_address[1]}"
+            try:
+                with urllib.request.urlopen(base + "/api/parcours", timeout=10) as r:
+                    self.assertEqual(json.load(r), {"parcours": [], "dictee": False})
+                envoi = urllib.request.Request(base + "/api/parcours/x/transcription", data=b"son", headers={"Content-Type": "audio/webm"})
+                with self.assertRaises(urllib.error.HTTPError) as refus:
+                    urllib.request.urlopen(envoi, timeout=10)
+                self.assertEqual(refus.exception.code, 503)
+            finally:
+                sans.shutdown()
+                sans.server_close()
+
 
 
 if __name__ == "__main__":
