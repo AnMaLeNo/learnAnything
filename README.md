@@ -40,7 +40,7 @@ Sous `<données>/parcours/<id>/` : `parcours.json` (nom, objectif, départ, sess
 
 ## Production
 
-Sur l'agent-pc, à `https://learn.antoine42.com` : réservé au tailnet, derrière Traefik et portier.
+Sur l'agent-pc, à `https://learn.antoine42.com` : joignable depuis internet par le tunnel Cloudflare de la machine, derrière Traefik et portier (connexion Google, réservée à qui portier laisse entrer).
 
 Installer :
 

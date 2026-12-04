@@ -40,6 +40,7 @@ FICHIERS = {
 }
 POLICE = re.compile(r"/vendor/katex/fonts/([A-Za-z0-9_-]+\.woff2)")
 TAILLE_MAX = 200_000  # octets : de quoi coller une offre entière, pas un livre
+BATTEMENT = 15  # secondes de silence avant d'envoyer un signe de vie sur une réponse en cours
 
 
 class Tour:
@@ -56,14 +57,18 @@ class Tour:
             self.fini = self.fini or fini
             self.condition.notify_all()
 
-    def suivre(self):
+    def suivre(self, battement=None):
+        """Rend les événements au fil de l'eau ; None quand rien n'est arrivé depuis `battement` secondes."""
         rang = 0
         while True:
             with self.condition:
-                while rang >= len(self.evenements) and not self.fini:
-                    self.condition.wait()
+                if rang >= len(self.evenements) and not self.fini:
+                    self.condition.wait(battement)
                 nouveaux = self.evenements[rang:]
                 fini = self.fini
+            if not nouveaux and not fini:
+                yield None
+                continue
             yield from nouveaux
             rang += len(nouveaux)
             if fini and not nouveaux:
@@ -220,8 +225,13 @@ class Requete(BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
         try:
-            for evenement in tour.suivre():
-                self.wfile.write(b"data: " + json.dumps(evenement, ensure_ascii=False).encode() + b"\n\n")
+            for evenement in tour.suivre(BATTEMENT):
+                if evenement is None:
+                    # Un commentaire SSE pendant que le tuteur réfléchit : sans lui, un proxy
+                    # (Cloudflare coupe après 100 s de silence) fermerait la liaison.
+                    self.wfile.write(b": le tuteur reflechit\n\n")
+                else:
+                    self.wfile.write(b"data: " + json.dumps(evenement, ensure_ascii=False).encode() + b"\n\n")
                 self.wfile.flush()
         except OSError:
             pass  # le navigateur est parti : le tour continue sans lui

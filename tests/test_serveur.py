@@ -109,6 +109,17 @@ class ServeurTest(unittest.TestCase):
         self.assertEqual(self.appel("/api/parcours/inconnu/messages", {"texte": "x"})[0], 404)
 
 
+class TourTest(unittest.TestCase):
+    def test_un_signe_de_vie_quand_rien_n_arrive(self):
+        tour = serveur.Tour()
+        suite = tour.suivre(battement=0.01)
+        self.assertIsNone(next(suite))
+        tour.ajouter({"type": "texte"})
+        self.assertEqual(next(suite), {"type": "texte"})
+        tour.ajouter({"type": "termine"}, fini=True)
+        self.assertEqual(list(suite), [{"type": "termine"}])
+
+
 class ConsignesTest(unittest.TestCase):
     def test_les_consignes_portent_les_regles_l_objectif_et_le_depart(self):
         texte = tuteur.consignes({"objectif": "Décrocher le stage.", "depart": "Les additions."})
