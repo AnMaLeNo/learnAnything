@@ -4,7 +4,8 @@ Un parcours, c'est un objectif, un point de départ, les nœuds (les notions
 apprises) et une conversation avec le tuteur. Chacun a son dossier sous
 `<données>/parcours/<id>/` :
 
-    parcours.json    son nom, son objectif, son point de départ, la session du tuteur
+    parcours.json    son nom, son objectif, son point de départ, la session du tuteur,
+                     la taille de cette session (en jetons) et l'heure du dernier tour
     noeuds.json      les nœuds (écrit par le serveur MCP `noeuds` seulement)
     messages.jsonl   la conversation telle qu'elle s'affiche, une ligne par élément
 """
@@ -107,12 +108,11 @@ class Depot:
             "noeuds": len(self.noeuds(identifiant)),
         }
 
-    def noter_session(self, identifiant, session):
+    def noter(self, identifiant, **champs):
+        """Note dans parcours.json ce que le back suit du tuteur : session, contexte, dernier_tour."""
         chemin = os.path.join(self.dossier(identifiant), "parcours.json")
         with self._verrou:
-            meta = _lire_json(chemin, {})
-            meta["session"] = session
-            _ecrire_json(chemin, meta)
+            _ecrire_json(chemin, {**_lire_json(chemin, {}), **champs})
 
     def noeuds(self, identifiant):
         return _lire_json(os.path.join(self.dossier(identifiant), "noeuds.json"), {}).get("noeuds", [])

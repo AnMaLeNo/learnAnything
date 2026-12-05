@@ -6,5 +6,6 @@ Une appli pour apprendre n'importe quoi en partant de presque zéro : un tuteur 
 - `back/` et `front/` n'ont aucune dépendance à installer (bibliothèque standard de Python, JavaScript sans outil de build). KaTeX est copié dans `front/vendor/`.
 - Tests : `python3 -m unittest discover tests`. Ils n'appellent ni Claude ni Gemini.
 - La dictée (`back/transcription.py`) envoie la voix à Gemini ; sa clé ne doit jamais atteindre le front ni le tuteur (`tuteur.environnement()` ne laisse passer que le strict nécessaire).
+- La session du tuteur se compacte à 150 000 jetons (Claude Code) ou au repos au-delà de 100 000 (le back) : le README dit comment. Ces choix sont ceux d'Antoine ; `tuteur/RESUME.md` est la consigne de résumé, et elle se juge elle aussi sur un vrai résumé.
 - Le tuteur ne doit rien hériter de la machine où il tourne : si tu touches à `back/tuteur.py`, vérifie dans l'événement `init` de `claude -p --output-format stream-json` que `tools`, `mcp_servers` et `skills` ne contiennent que ce qui est voulu.
 - Antoine veut une V1 très sobre, qu'on enrichit petit à petit d'après ses retours d'utilisation. Pas encore : les liens entre nœuds, la vérification automatique des explications.

@@ -17,10 +17,20 @@ back/
   transcription.py   la dictée : fait transcrire un enregistrement par Gemini
 tuteur/           ce qu'on injecte au tuteur, et rien d'autre
   REGLES.md       ses consignes
+  RESUME.md       la consigne suivie quand sa session est résumée
   noeuds.py       son seul outil : un serveur MCP (lister_noeuds, creer_noeud)
 ```
 
 Le tuteur est un Claude Code sans écran (`claude -p`), lancé par le back à chaque message et qui reprend la session du parcours (`--resume`). Il est isolé de la machine où il tourne : son prompt système est remplacé par `REGLES.md` suivi de l'objectif et du point de départ, il n'a aucun outil intégré (ni fichiers, ni commandes, ni web), aucun réglage ni `CLAUDE.md`, aucune compétence, et un seul serveur MCP, `noeuds.py`, branché sur les nœuds du parcours. Seule sa connexion au compte Claude vient de la machine.
+
+### Ce que coûte la session
+
+Toute la conversation d'un parcours tient dans une session, relue à chaque message. Tant qu'on y revient dans l'heure, Claude la relit depuis son cache, presque pour rien ; après une heure, elle est réécrite en entier, au prix fort. Pour qu'elle ne grossisse pas sans fin, elle est compactée : Claude Code la remplace par un résumé, en gardant les derniers messages tels quels.
+
+- À 150 000 jetons, Claude Code la compacte de lui-même, au début d'une réponse (`COMPACTAGE` dans `back/tuteur.py`).
+- Quand un parcours reste 45 minutes sans message et que sa session dépasse 100 000 jetons, le back la fait compacter pendant qu'elle est encore en cache (`REPOS` dans `back/serveur.py`, `COMPACTAGE_AU_REPOS` dans `back/tuteur.py`). Un message envoyé pendant ce résumé passe juste après.
+
+Les règles, l'objectif et le point de départ ne sont jamais résumés : c'est le prompt système, renvoyé entier à chaque message. Le résumé suit `tuteur/RESUME.md`. La discussion affichée et les nœuds sont tenus par le back : un compactage n'y touche pas. La taille de la session se lit dans `parcours.json` (`contexte`).
 
 Rien à installer : le back n'emploie que la bibliothèque standard de Python (3.10 ou plus), le front est du JavaScript sans outil de build. Il faut Claude Code, connecté.
 
@@ -43,7 +53,7 @@ Le serveur ne gère pas de comptes : il est fait pour une personne, derrière un
 
 ## Les données
 
-Sous `<données>/parcours/<id>/` : `parcours.json` (nom, objectif, départ, session du tuteur), `noeuds.json` (les nœuds), `messages.jsonl` (la discussion affichée), `consignes.md` (le prompt du tuteur, réécrit à chaque message). L'historique que Claude Code garde de la session est dans `~/.claude/projects/` ; s'il disparaît, le tuteur ouvre une session neuve et retrouve ce qui a été appris dans les nœuds.
+Sous `<données>/parcours/<id>/` : `parcours.json` (nom, objectif, départ, session du tuteur, sa taille en jetons, heure du dernier tour), `noeuds.json` (les nœuds), `messages.jsonl` (la discussion affichée), `consignes.md` (le prompt du tuteur, réécrit à chaque message). L'historique que Claude Code garde de la session est dans `~/.claude/projects/` ; s'il disparaît, le tuteur ouvre une session neuve et retrouve ce qui a été appris dans les nœuds.
 
 ## Production
 

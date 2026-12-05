@@ -8,8 +8,17 @@ il tourne : ni réglages, ni CLAUDE.md, ni compétences, ni serveurs MCP, ni
 outils intégrés (fichiers, commandes, web), ni variables d'environnement.
 
 La conversation d'un parcours tient dans une seule session, reprise à chaque
-message (`--resume`) ; Claude Code la compacte de lui-même quand elle devient
-trop longue. Les nœuds, eux, ne s'oublient pas.
+message (`--resume`). Tant qu'on y revient dans l'heure, Claude la relit depuis
+son cache, presque pour rien ; passé une heure, tout est réécrit au prix fort.
+Pour qu'elle ne grossisse pas sans fin, elle est compactée (résumée, les
+derniers messages gardés tels quels) de deux façons :
+
+  - par Claude Code lui-même, quand elle atteint COMPACTAGE jetons ;
+  - par le back (`compacter`), quand la personne s'est arrêtée et que la session
+    dépasse COMPACTAGE_AU_REPOS jetons : voir serveur.py.
+
+Les consignes ne sont jamais résumées (c'est le prompt système, renvoyé entier),
+et le résumé suit `tuteur/RESUME.md`. Les nœuds, eux, ne s'oublient pas.
 
 Pour brancher un autre modèle (Gemini…), il suffit d'écrire une autre fonction
 `repondre` qui rend les mêmes événements : les règles et le serveur MCP ne
@@ -18,6 +27,7 @@ dépendent pas de Claude.
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import threading
@@ -26,7 +36,17 @@ ICI = os.path.dirname(os.path.abspath(__file__))
 INJECTE = os.path.join(os.path.dirname(ICI), "tuteur")
 REGLES = os.path.join(INJECTE, "REGLES.md")
 SERVEUR_NOEUDS = os.path.join(INJECTE, "noeuds.py")
+RESUME = os.path.join(INJECTE, "RESUME.md")
 PREFIXE_OUTILS = "mcp__noeuds__"
+
+# Taille de la session (en jetons) à laquelle Claude Code la compacte de lui-même.
+COMPACTAGE = 150_000
+# Claude Code se règle par une « fenêtre », et compacte 33 000 jetons avant qu'elle soit pleine
+# (mesuré : entre 65 000 et 77 000 pour une fenêtre de 100 000 ; sa documentation dit 367 000 pour 400 000).
+MARGE_DE_CLAUDE = 33_000
+# Taille au-delà de laquelle le back compacte une session laissée au repos.
+COMPACTAGE_AU_REPOS = 100_000
+DELAI_COMPACTAGE = 600  # secondes laissées à un compactage demandé par le back
 
 
 def consignes(meta):
@@ -39,8 +59,16 @@ def consignes(meta):
     )
 
 
-def commande(dossier, session):
-    """La ligne de commande qui lance le tuteur pour un tour de conversation."""
+def _ecrire_consignes(dossier, meta):
+    with open(os.path.join(dossier, "consignes.md"), "w", encoding="utf-8") as f:
+        f.write(consignes(meta))
+
+
+def commande(dossier, session, compacter=False):
+    """La ligne de commande qui lance le tuteur pour un tour de conversation.
+
+    `compacter` : pour lui envoyer `/compact`, que Claude Code refuse quand ses commandes sont coupées.
+    """
     mcp = {
         "mcpServers": {
             "noeuds": {
@@ -49,6 +77,8 @@ def commande(dossier, session):
             }
         }
     }
+    # La consigne de résumé, donnée à chaque compactage (le sien comme le nôtre) par un crochet.
+    reglages = {"hooks": {"PreCompact": [{"hooks": [{"type": "command", "command": f"cat {shlex.quote(RESUME)}"}]}]}}
     cmd = [
         os.environ.get("APPRENDRE_CLAUDE", "claude"),
         "--print",
@@ -57,9 +87,13 @@ def commande(dossier, session):
         "--include-partial-messages",
         # Les consignes du tuteur remplacent le prompt système de Claude Code.
         "--system-prompt-file", os.path.join(dossier, "consignes.md"),
+        # Sans cette option, Claude Code garde les consignes du premier message d'une session
+        # jusqu'à son prochain compactage : un parcours commencé ne suivrait pas les règles.
+        "--system-prompt-snapshot", "off",
         # Rien de la machine : aucun réglage ni CLAUDE.md, aucune compétence, pas de navigateur.
         "--setting-sources", "",
-        "--disable-slash-commands",
+        "--settings", json.dumps(reglages),
+        "--autocompact", str(COMPACTAGE + MARGE_DE_CLAUDE),
         "--no-chrome",
         # Aucun outil intégré, et aucun serveur MCP autre que les nœuds du parcours.
         "--tools", "",
@@ -70,6 +104,8 @@ def commande(dossier, session):
     ]
     if os.environ.get("APPRENDRE_EFFORT"):
         cmd += ["--effort", os.environ["APPRENDRE_EFFORT"]]
+    if not compacter:
+        cmd.append("--disable-slash-commands")
     if session:
         cmd += ["--resume", session]
     return cmd
@@ -89,12 +125,12 @@ def repondre(dossier, meta, texte):
       {"type": "texte", "texte": "…"}         un morceau de la réponse en cours d'écriture
       {"type": "message", "texte": "…"}       un message du tuteur, complet
       {"type": "outil", "outil": nom, "entree": {…}}   un outil des nœuds a réussi
+      {"type": "contexte", "jetons": n}       la taille de la session après ce tour
       {"type": "fin"}                         le tour est fini
       {"type": "erreur", "message": "…"}      le tour a échoué
     """
     # Réécrites à chaque tour : un parcours suit ainsi l'évolution des règles.
-    with open(os.path.join(dossier, "consignes.md"), "w", encoding="utf-8") as f:
-        f.write(consignes(meta))
+    _ecrire_consignes(dossier, meta)
     recu_quelque_chose = False
     for evenement in _un_essai(dossier, meta.get("session"), texte):
         if evenement["type"] == "session_perdue":
@@ -113,6 +149,43 @@ def repondre(dossier, meta, texte):
             yield {"type": "erreur", "message": "Le tuteur n'a pas pu démarrer."}
             return
         yield evenement
+
+
+def _lu(usage):
+    """Les jetons lus par une requête : ce qui vient du cache, ce qui y entre et le reste."""
+    usage = usage or {}
+    return sum(usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+
+
+def compacter(dossier, meta):
+    """Fait résumer la session d'un parcours par Claude Code (`/compact`).
+
+    Rend la taille de la session après coup, en jetons, ou None si rien n'a été compacté.
+    """
+    if not meta.get("session"):
+        return None
+    _ecrire_consignes(dossier, meta)
+    try:
+        sortie = subprocess.run(
+            commande(dossier, meta["session"], compacter=True),
+            cwd=dossier,
+            env=environnement(),
+            input="/compact",
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=DELAI_COMPACTAGE,
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for ligne in sortie.splitlines():
+        try:
+            e = json.loads(ligne)
+        except ValueError:
+            continue
+        if e.get("type") == "system" and e.get("subtype") == "compact_boundary":
+            return (e.get("compact_metadata") or {}).get("post_tokens") or 0
+    return None
 
 
 def _un_essai(dossier, session, texte):
@@ -138,6 +211,7 @@ def _un_essai(dossier, session, texte):
     processus.stdin.close()
 
     appels = {}  # outils demandés, en attente de leur résultat
+    contexte = 0  # ce que Claude a lu à sa dernière requête : la taille de la session
     fini = False
     for ligne in processus.stdout:
         try:
@@ -152,6 +226,7 @@ def _un_essai(dossier, session, texte):
             if delta.get("type") == "text_delta" and delta.get("text"):
                 yield {"type": "texte", "texte": delta["text"]}
         elif genre == "assistant":
+            contexte = _lu((e.get("message") or {}).get("usage")) or contexte
             blocs = (e.get("message") or {}).get("content") or []
             ecrit = "".join(b.get("text", "") for b in blocs if b.get("type") == "text").strip()
             if ecrit:
@@ -171,6 +246,8 @@ def _un_essai(dossier, session, texte):
                     }
         elif genre == "result":
             fini = True
+            if contexte:
+                yield {"type": "contexte", "jetons": contexte}
             if e.get("is_error"):
                 yield {"type": "erreur", "message": str(e.get("result") or e.get("subtype") or "erreur inconnue")}
             else:

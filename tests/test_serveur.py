@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -27,6 +28,8 @@ def faux_tuteur(dossier, meta, texte):
         raise RuntimeError("boum")
     noeuds.creer_noeud(os.path.join(dossier, "noeuds.json"), f"Notion de {texte}", "Une explication.")
     yield {"type": "outil", "outil": "creer_noeud", "entree": {"titre": f"Notion de {texte}"}}
+    # La taille de la session : le back la note, le front ne la reçoit pas.
+    yield {"type": "contexte", "jetons": 120_000 if texte == "long" else 5_000}
     yield {"type": "fin"}
 
 
@@ -163,6 +166,20 @@ class ConsignesTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--resume") + 1], "abc")
         self.assertNotIn("--resume", tuteur.commande("/donnees/parcours/x", None))
 
+    def test_la_session_se_compacte_sans_resumer_les_consignes(self):
+        cmd = tuteur.commande("/donnees/parcours/x", "abc")
+        # Claude Code compacte de lui-même à 150 000 jetons, soit une fenêtre réglée 33 000 plus haut.
+        self.assertEqual(cmd[cmd.index("--autocompact") + 1], "183000")
+        # Les consignes sont relues à chaque message, et la consigne de résumé est donnée à chaque compactage.
+        self.assertEqual(cmd[cmd.index("--system-prompt-snapshot") + 1], "off")
+        crochet = json.loads(cmd[cmd.index("--settings") + 1])["hooks"]["PreCompact"][0]["hooks"][0]
+        self.assertEqual(crochet["command"], f"cat {tuteur.RESUME}")
+        with open(tuteur.RESUME, encoding="utf-8") as f:
+            self.assertIn("lister_noeuds", f.read())
+        # `/compact` n'est accepté que si les commandes de Claude Code ne sont pas coupées.
+        self.assertIn("--disable-slash-commands", cmd)
+        self.assertNotIn("--disable-slash-commands", tuteur.commande("/donnees/parcours/x", "abc", compacter=True))
+
 
 class TranscriptionTest(unittest.TestCase):
     def test_demande_a_gemini(self):
@@ -181,6 +198,79 @@ class TranscriptionTest(unittest.TestCase):
         self.assertEqual(transcription.texte_de({"status": "completed"}), "")
         # La clé de Gemini reste au back : le tuteur ne la reçoit pas.
         self.assertNotIn("APPRENDRE_GEMINI_CLE", tuteur.environnement())
+
+
+class ReposTest(unittest.TestCase):
+    """Un parcours laissé au repos : sa session est compactée si elle est grosse, et seulement alors."""
+
+    def setUp(self):
+        self.donnees = tempfile.TemporaryDirectory()
+        self.addCleanup(self.donnees.cleanup)
+        self.journal = []
+        self.reprendre = threading.Event()
+        self.reprendre.set()
+
+    def tuteur(self, dossier, meta, texte):
+        self.journal.append(f"tour {texte}")
+        yield from faux_tuteur(dossier, meta, texte)
+
+    def compacter(self, dossier, meta):
+        self.journal.append(f"compactage à {meta['contexte']}")
+        self.reprendre.wait(5)
+        self.journal.append("compactage fini")
+        return 2_000
+
+    def application(self, **reglages):
+        return serveur.Application(self.donnees.name, self.tuteur, compacter=self.compacter, seuil=100_000, **reglages)
+
+    def parler(self, app, identifiant, texte):
+        return [e["type"] for e in app.envoyer(identifiant, texte).suivre()]
+
+    def attendre(self, condition):
+        fin = time.time() + 5
+        while not condition() and time.time() < fin:
+            time.sleep(0.01)
+        self.assertTrue(condition())
+
+    def test_compactage_au_repos(self):
+        app = self.application(repos=0.05)
+        identifiant = app.depot.creer("Stage ML", "Décrocher le stage.", "Les additions.")
+        # Une petite session n'est pas compactée.
+        self.assertNotIn("contexte", self.parler(app, identifiant, "court"))
+        self.assertEqual(app.depot.meta(identifiant)["contexte"], 5_000)
+        time.sleep(0.3)
+        self.assertEqual(self.journal, ["tour court"])
+        # Une grosse l'est, une fois le repos écoulé ; un message arrivé pendant le résumé passe juste après.
+        self.reprendre.clear()
+        self.parler(app, identifiant, "long")
+        self.attendre(lambda: "compactage à 120000" in self.journal)
+        tour = app.envoyer(identifiant, "suite")
+        time.sleep(0.1)
+        self.assertEqual(self.journal[-1], "compactage à 120000")
+        self.reprendre.set()
+        list(tour.suivre())
+        self.assertEqual(self.journal, ["tour court", "tour long", "compactage à 120000", "compactage fini", "tour suite"])
+
+    def test_pas_de_compactage_tant_qu_on_travaille(self):
+        app = self.application(repos=0.3)
+        identifiant = app.depot.creer("Stage ML", "Décrocher le stage.", "Les additions.")
+        self.parler(app, identifiant, "long")
+        time.sleep(0.15)
+        self.parler(app, identifiant, "long")  # le repos repart de zéro
+        time.sleep(0.2)
+        self.assertEqual(self.journal, ["tour long", "tour long"])
+        self.attendre(lambda: "compactage fini" in self.journal)
+        self.attendre(lambda: app.depot.meta(identifiant)["contexte"] == 2_000)
+
+    def test_au_demarrage_un_parcours_quitte_depuis_peu_retrouve_son_minuteur(self):
+        depot = serveur.Depot(self.donnees.name)
+        recent, ancien = depot.creer("Récent", "x", "y"), depot.creer("Ancien", "x", "y")
+        depot.noter(recent, session="s", contexte=120_000, dernier_tour=time.time() - 10)
+        depot.noter(ancien, session="s", contexte=120_000, dernier_tour=time.time() - 2 * 3600)
+        self.application(repos=10.05)
+        self.attendre(lambda: "compactage fini" in self.journal)
+        time.sleep(0.1)
+        self.assertEqual(self.journal, ["compactage à 120000", "compactage fini"])
 
 
 class SansDicteeTest(unittest.TestCase):

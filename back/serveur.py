@@ -17,6 +17,11 @@ Réglages, par l'environnement :
     APPRENDRE_EFFORT    niveau de raisonnement du tuteur (low, medium, high…)
     APPRENDRE_GEMINI_CLE   clé d'API Gemini, pour la dictée (voir transcription.py) ; sans elle, pas de micro
 
+Quand un parcours reste REPOS secondes sans message et que la session de son
+tuteur est grosse, le back la fait compacter (voir tuteur.py) : elle est encore
+dans le cache de Claude, qui se perd au bout d'une heure, et la reprise coûtera
+ainsi bien moins cher.
+
 Aucune dépendance hors de la bibliothèque standard. Le serveur ne gère pas de
 comptes : il est fait pour une personne, derrière un proxy qui garde la porte.
 """
@@ -26,6 +31,7 @@ import os
 import re
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -44,6 +50,8 @@ FICHIERS = {
 POLICE = re.compile(r"/vendor/katex/fonts/([A-Za-z0-9_-]+\.woff2)")
 TAILLE_MAX = 200_000  # octets : de quoi coller une offre entière, pas un livre
 BATTEMENT = 15  # secondes de silence avant d'envoyer un signe de vie sur une réponse en cours
+REPOS = 45 * 60  # secondes sans message avant de compacter une grosse session
+CACHE = 55 * 60  # au-delà, la session n'est plus dans le cache de Claude : la compacter ne rapporte plus rien
 
 
 class Tour:
@@ -79,12 +87,23 @@ class Tour:
 
 
 class Application:
-    def __init__(self, donnees, repondre=tuteur.repondre, transcrire=None):
+    def __init__(self, donnees, repondre=tuteur.repondre, transcrire=None, compacter=tuteur.compacter,
+                 repos=REPOS, seuil=tuteur.COMPACTAGE_AU_REPOS):
         self.depot = Depot(donnees)
         self.repondre = repondre
         self.transcrire = transcrire  # None : pas de dictée sur cette installation
+        self.compacter = compacter
+        self.repos = repos
+        self.seuil = seuil
         self.tours = {}  # parcours en train de répondre → Tour
+        self.minuteurs = {}  # parcours → le minuteur qui le compactera s'il reste au repos
+        self.compactages = {}  # parcours en train d'être compacté → l'événement qui dit quand c'est fini
         self.verrou = threading.Lock()
+        # Au démarrage, les parcours quittés depuis peu retrouvent leur minuteur.
+        for p in self.depot.lister():
+            ecoule = time.time() - (self.depot.meta(p["id"]).get("dernier_tour") or 0)
+            if ecoule < CACHE:
+                self._attendre_le_repos(p["id"], max(self.repos - ecoule, 0))
 
     def en_cours(self, identifiant):
         with self.verrou:
@@ -97,18 +116,27 @@ class Application:
             if identifiant in self.tours:
                 return None
             tour = self.tours[identifiant] = Tour()
+            minuteur = self.minuteurs.pop(identifiant, None)
+            compactage = self.compactages.get(identifiant)
+        if minuteur:
+            minuteur.cancel()
         self.depot.ajouter_message(identifiant, {"role": "eleve", "texte": texte})
         # Le tour vit dans son propre fil : il va au bout même si le navigateur
         # se ferme en route, et la conversation enregistrée reste complète.
-        threading.Thread(target=self._derouler, args=(identifiant, dossier, texte, tour), daemon=True).start()
+        threading.Thread(target=self._derouler, args=(identifiant, dossier, texte, tour, compactage), daemon=True).start()
         return tour
 
-    def _derouler(self, identifiant, dossier, texte, tour):
+    def _derouler(self, identifiant, dossier, texte, tour, compactage=None):
         try:
+            if compactage:
+                compactage.wait()  # la session est en train d'être résumée : le message passe juste après
             meta = self.depot.meta(identifiant)
             for e in self.repondre(dossier, meta, texte):
                 if e["type"] == "session":
-                    self.depot.noter_session(identifiant, e["session"])
+                    self.depot.noter(identifiant, session=e["session"])
+                    continue
+                if e["type"] == "contexte":
+                    self.depot.noter(identifiant, contexte=e["jetons"])
                     continue
                 if e["type"] == "message":
                     self.depot.ajouter_message(identifiant, {"role": "tuteur", "texte": e["texte"]})
@@ -126,6 +154,41 @@ class Application:
             with self.verrou:
                 self.tours.pop(identifiant, None)
             tour.ajouter({"type": "termine"}, fini=True)
+            try:
+                self.depot.noter(identifiant, dernier_tour=time.time())
+                self._attendre_le_repos(identifiant, self.repos)
+            except Introuvable:
+                pass
+
+    def _attendre_le_repos(self, identifiant, delai):
+        minuteur = threading.Timer(delai, self._compacter_au_repos, [identifiant])
+        minuteur.daemon = True
+        with self.verrou:
+            ancien, self.minuteurs[identifiant] = self.minuteurs.get(identifiant), minuteur
+        if ancien:
+            ancien.cancel()
+        minuteur.start()
+
+    def _compacter_au_repos(self, identifiant):
+        """La personne s'est arrêtée : si la session du tuteur est grosse, on la fait résumer tant qu'elle est en cache."""
+        with self.verrou:
+            self.minuteurs.pop(identifiant, None)
+            if identifiant in self.tours or identifiant in self.compactages:
+                return
+            fini = self.compactages[identifiant] = threading.Event()
+        try:
+            meta = self.depot.meta(identifiant)
+            if (meta.get("contexte") or 0) > self.seuil:
+                jetons = self.compacter(self.depot.dossier(identifiant), meta)
+                if jetons is not None:
+                    self.depot.noter(identifiant, contexte=jetons)
+                sys.stderr.write(f"compactage au repos de {identifiant} : {meta.get('contexte')} -> {jetons} jetons\n")
+        except Exception as e:  # un compactage raté ne doit rien bloquer : la session reste telle quelle
+            sys.stderr.write(f"compactage au repos de {identifiant} : {e!r}\n")
+        finally:
+            with self.verrou:
+                self.compactages.pop(identifiant, None)
+            fini.set()
 
 
 class Requete(BaseHTTPRequestHandler):
@@ -264,8 +327,8 @@ class Requete(BaseHTTPRequestHandler):
             pass  # le navigateur est parti : le tour continue sans lui
 
 
-def servir(donnees, ecoute, port, repondre=tuteur.repondre, transcrire=None):
-    application = Application(donnees, repondre, transcrire)
+def servir(donnees, ecoute, port, repondre=tuteur.repondre, transcrire=None, **reglages):
+    application = Application(donnees, repondre, transcrire, **reglages)
     serveur = ThreadingHTTPServer((ecoute, port), type("Requete", (Requete,), {"application": application}))
     serveur.daemon_threads = True
     return serveur
