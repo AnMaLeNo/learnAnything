@@ -1,0 +1,29 @@
+# Ce qu'une machine de production ajoute au docker-compose.yml du dépôt, derrière Traefik et portier.
+# À copier hors du dépôt (sur le Raspberry Pi d'Antoine : /srv/prod/learnanything/data/compose.override.yml),
+# puis :
+#   docker compose -p learnanything --project-directory repo \
+#     -f repo/docker-compose.yml -f data/compose.override.yml up -d --build
+services:
+  learnanything:
+    ports: !reset []                       # rien n'est publié sur la machine : le proxy joint le conteneur
+    env_file: !override
+      - /srv/prod/learnanything/data/env   # sur le modèle de env.exemple
+    volumes: !override
+      - /srv/prod/learnanything/data/donnees:/donnees
+      - /srv/prod/learnanything/data/claude:/claude
+      # Le dossier du socket de portier, en lecture seule (un socket s'y ouvre quand même). On monte le
+      # dossier et pas le socket : portier le recrée à chaque redémarrage, et le montage d'un fichier
+      # resterait sur l'ancien.
+      - /srv/prod/portier/data/base:/portier:ro
+    group_add: ["1003"]                    # le groupe à qui portier ouvre son socket
+    networks: [prod]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=prod
+      - traefik.http.routers.learnanything-public.rule=Host(`learn.exemple.com`)
+      - traefik.http.routers.learnanything-public.entrypoints=tunnel
+      - traefik.http.services.learnanything.loadbalancer.server.port=8420
+
+networks:
+  prod:
+    external: true

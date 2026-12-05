@@ -1,0 +1,20 @@
+# learnAnything en conteneur : `docker compose up -d --build`, puis http://127.0.0.1:8420.
+# Les réglages et les secrets (le jeton de Claude, la clé Gemini) se lisent dans un fichier `.env`
+# posé à côté, sur le modèle de deploy/env.exemple. En production derrière un proxy, ce qui est
+# propre à la machine va dans un fichier à part : deploy/compose.override.exemple.yml.
+services:
+  learnanything:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "127.0.0.1:8420:8420"
+    volumes:
+      - donnees:/donnees
+      - claude:/claude
+
+volumes:
+  donnees:
+  claude:

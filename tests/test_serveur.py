@@ -358,12 +358,16 @@ class ConsignesTest(unittest.TestCase):
 class CoutTest(unittest.TestCase):
     def test_le_cout_d_un_tour_est_ce_qui_s_ajoute_au_total_de_la_session(self):
         with tempfile.TemporaryDirectory() as dossier:
-            cout = lambda session, total: round(tuteur._cout(dossier, {"session_id": session, "total_cost_usd": total}), 6)
+            cout = lambda session, total, reprise=True: round(
+                tuteur._cout(dossier, {"session_id": session, "total_cost_usd": total}, reprise), 6)
             # Claude Code donne le coût de toute la session : chaque tour ne compte que sa part.
-            self.assertEqual([cout("s1", 0.04), cout("s1", 0.05), cout("s1", 0.12)], [0.04, 0.01, 0.07])
+            self.assertEqual([cout("s1", 0.04, False), cout("s1", 0.05), cout("s1", 0.12)], [0.04, 0.01, 0.07])
             # Une session neuve repart de zéro ; un total qui recule aussi.
-            self.assertEqual([cout("s2", 0.03), cout("s2", 0.01)], [0.03, 0.01])
-            self.assertEqual(tuteur._cout(dossier, {"session_id": "s2"}), 0.0)
+            self.assertEqual([cout("s2", 0.03, False), cout("s2", 0.01)], [0.03, 0.01])
+            self.assertEqual(tuteur._cout(dossier, {"session_id": "s2"}, True), 0.0)
+            # Une session reprise dont on ne sait rien (un parcours d'avant, ou venu d'une autre machine) :
+            # son passé n'est pas compté, seulement ce qui suit.
+            self.assertEqual([cout("s3", 0.53), cout("s3", 0.60)], [0.0, 0.07])
 
 
 class TranscriptionTest(unittest.TestCase):
@@ -385,8 +389,11 @@ class TranscriptionTest(unittest.TestCase):
         lu = {"usage": {"total_tokens": 1501, "input_tokens_by_modality": [{"modality": "text", "tokens": 1}, {"modality": "audio", "tokens": 1500}]}}
         self.assertEqual(transcription.duree_de(lu), 60.0)
         self.assertIsNone(transcription.duree_de({"status": "completed"}))
-        # La clé de Gemini reste au back : le tuteur ne la reçoit pas.
+        # La clé de Gemini reste au back : le tuteur ne la reçoit pas. Le jeton de Claude, lui, est pour lui.
+        os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = "jeton-d-essai"
+        self.addCleanup(os.environ.pop, "CLAUDE_CODE_OAUTH_TOKEN")
         self.assertNotIn("APPRENDRE_GEMINI_CLE", tuteur.environnement())
+        self.assertEqual(tuteur.environnement()["CLAUDE_CODE_OAUTH_TOKEN"], "jeton-d-essai")
 
 
 class ReposTest(unittest.TestCase):

@@ -1,0 +1,6 @@
+.git
+donnees
+tests
+deploy
+**/__pycache__
+.env

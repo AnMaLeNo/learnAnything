@@ -24,7 +24,7 @@ tuteur/           ce qu'on injecte au tuteur, et rien d'autre
   noeuds.py       son seul outil : un serveur MCP (lister_noeuds, creer_noeud)
 ```
 
-Le tuteur est un Claude Code sans écran (`claude -p`), lancé par le back à chaque message et qui reprend la session du parcours (`--resume`). Il est isolé de la machine où il tourne : son prompt système est remplacé par `REGLES.md` suivi de l'objectif et du point de départ, il n'a aucun outil intégré (ni fichiers, ni commandes, ni web), aucun réglage ni `CLAUDE.md`, aucune compétence, et un seul serveur MCP, `noeuds.py`, branché sur les nœuds du parcours. Seule sa connexion au compte Claude vient de la machine.
+Le tuteur est un Claude Code sans écran (`claude -p`), lancé par le back à chaque message et qui reprend la session du parcours (`--resume`). Il est isolé de la machine où il tourne : son prompt système est remplacé par `REGLES.md` suivi de l'objectif et du point de départ, il n'a aucun outil intégré (ni fichiers, ni commandes, ni web), aucun réglage ni `CLAUDE.md`, aucune compétence, et un seul serveur MCP, `noeuds.py`, branché sur les nœuds du parcours. Seule sa connexion au compte Claude vient d'ailleurs : de la machine quand on lance le back à la main, d'un jeton quand il tourne en conteneur.
 
 ### Ce que coûte la session
 
@@ -35,7 +35,7 @@ Toute la conversation d'un parcours tient dans une session, relue à chaque mess
 
 Les règles, l'objectif et le point de départ ne sont jamais résumés : c'est le prompt système, renvoyé entier à chaque message. Le résumé suit `tuteur/RESUME.md`. La discussion affichée et les nœuds sont tenus par le back : un compactage n'y touche pas. La taille de la session se lit dans `parcours.json` (`contexte`).
 
-Rien à installer : le back n'emploie que la bibliothèque standard de Python (3.10 ou plus), le front est du JavaScript sans outil de build. Il faut Claude Code, connecté.
+Rien à installer : le back n'emploie que la bibliothèque standard de Python (3.10 ou plus), le front est du JavaScript sans outil de build. Il faut Claude Code, connecté (ou l'image, qui l'apporte : voir « En conteneur »).
 
 ### Les comptes
 
@@ -75,28 +75,45 @@ Réglages, par l'environnement : `APPRENDRE_DONNEES`, `APPRENDRE_ECOUTE`, `APPRE
 
 Sous `<données>/` : `personnes.json` (les deux limites par défaut ; pour chaque personne son adresse, sa date d'arrivée, ses limites si elle en a à elle) et `consommation.jsonl` (les dépenses : des dollars pour le tuteur, des secondes pour la dictée).
 
-Sous `<données>/parcours/<id>/` : `parcours.json` (nom, objectif, départ, la personne à qui il est, session du tuteur, sa taille en jetons, heure du dernier tour), `noeuds.json` (les nœuds), `messages.jsonl` (la discussion affichée), `consignes.md` (le prompt du tuteur, réécrit à chaque message), `cout.json` (ce que la session a déjà coûté). L'historique que Claude Code garde de la session est dans `~/.claude/projects/` ; s'il disparaît, le tuteur ouvre une session neuve et retrouve ce qui a été appris dans les nœuds.
+Sous `<données>/parcours/<id>/` : `parcours.json` (nom, objectif, départ, la personne à qui il est, session du tuteur, sa taille en jetons, heure du dernier tour), `noeuds.json` (les nœuds), `messages.jsonl` (la discussion affichée), `consignes.md` (le prompt du tuteur, réécrit à chaque message), `cout.json` (ce que la session a déjà coûté). L'historique que Claude Code garde de la session est dans `~/.claude/projects/` (`/claude/projects/` en conteneur) ; s'il disparaît, le tuteur ouvre une session neuve et retrouve ce qui a été appris dans les nœuds.
+
+## En conteneur
+
+L'image (`Dockerfile`) contient le back et le Claude Code qu'il lance pour le tuteur, à une version fixée (`CLAUDE_CODE`). Elle ne dépend d'aucun Claude installé sur la machine, et le tuteur ne voit de celle-ci que ce qu'on monte dans le conteneur :
+
+- `/donnees` : les parcours, les personnes, les dépenses ;
+- `/claude` : ce que Claude Code garde, dont les sessions des tuteurs (`CLAUDE_CONFIG_DIR`).
+
+Le compte Claude du tuteur est un jeton longue durée, `CLAUDE_CODE_OAUTH_TOKEN`, créé par `claude setup-token` avec le compte voulu (il faut un abonnement Claude). Le back ne le transmet qu'au tuteur.
+
+```
+cp deploy/env.exemple .env        # puis y mettre le jeton
+docker compose up -d --build      # http://127.0.0.1:8420
+```
 
 ## Production
 
-Sur l'agent-pc, à `https://learn.antoine42.com` : joignable depuis internet par le tunnel Cloudflare de la machine, derrière Traefik et portier (connexion Google, réservée à qui portier laisse entrer). Le back lit l'identité par le socket de portier, qui doit lui être lisible (même compte, ou même groupe).
-
-Installer :
+Sur le Raspberry Pi d'Antoine, à `https://learn.antoine42.com`, derrière Traefik et portier, selon les règles du Pi (`/srv/prod/CLAUDE.md`) :
 
 ```
-mkdir -p ~/prod/learnAnything/data && chmod 700 ~/prod/learnAnything/data
-git clone https://github.com/AnMaLeNo/learnAnything.git ~/prod/learnAnything/repo
-cp ~/prod/learnAnything/repo/deploy/env.exemple ~/prod/learnAnything/data/env       # puis l'ajuster
-cp ~/prod/learnAnything/repo/deploy/learnanything.service ~/.config/systemd/user/
-systemctl --user daemon-reload && systemctl --user enable --now learnanything
+/srv/prod/learnanything/
+├── repo/                        le clone, sur main
+└── data/
+    ├── env                      le jeton de Claude, la clé Gemini, portier (modèle : deploy/env.exemple)
+    ├── compose.override.yml     ce que le Pi ajoute (modèle : deploy/compose.override.exemple.yml)
+    ├── donnees/                 monté sur /donnees
+    └── claude/                  monté sur /claude
 ```
 
-Puis une route du proxy vers `127.0.0.1:8420`.
+L'override monte aussi, en lecture seule, le dossier où portier pose le socket de son API locale : c'est par lui que le back sait qui est connecté. Les deux dossiers de données appartiennent au compte du conteneur (uid 10420).
 
 Mettre à jour, quand personne n'est en train d'attendre une réponse du tuteur :
 
 ```
-cd ~/prod/learnAnything/repo && git-as-app pull --ff-only && systemctl --user restart learnanything
+cd /srv/prod/learnanything && git -C repo pull --ff-only
+docker compose -p learnanything --project-directory repo -f repo/docker-compose.yml -f data/compose.override.yml up -d --build
 ```
 
-Un changement de `tuteur/REGLES.md` vaut dès le message suivant, pour tous les parcours.
+Un changement de `tuteur/REGLES.md` vaut dès que l'image est reconstruite, pour tous les parcours.
+
+Déplacer un parcours d'une machine à une autre : son dossier va sous `donnees/parcours/`, et la session de son tuteur (`<session>.jsonl`, rangée par Claude Code sous `projects/<chemin du parcours, les / remplacés par des ->/`) sous `claude/projects/-donnees-parcours-<id>/`. Le tuteur reprend alors où il en était.

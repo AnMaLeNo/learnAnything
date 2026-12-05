@@ -111,9 +111,15 @@ def commande(dossier, session, compacter=False):
     return cmd
 
 
+# Ce que le tuteur reçoit de l'environnement du back : de quoi tourner, et ce qui règle Claude Code
+# lui-même (son jeton de connexion, le dossier où il garde ses sessions, pas de mise à jour de lui-même).
+ENVIRONNEMENT = ("HOME", "PATH", "LANG", "USER", "LOGNAME",
+                 "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "DISABLE_AUTOUPDATER")
+
+
 def environnement():
-    """L'environnement du tuteur : le strict nécessaire, pour qu'aucun réglage du back ne passe par là."""
-    return {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "USER", "LOGNAME") if k in os.environ}
+    """L'environnement du tuteur : le strict nécessaire, pour qu'aucun autre réglage du back ne passe par là."""
+    return {k: os.environ[k] for k in ENVIRONNEMENT if k in os.environ}
 
 
 def repondre(dossier, meta, texte):
@@ -158,12 +164,14 @@ def _lu(usage):
     return sum(usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
 
 
-def _cout(dossier, resultat):
+def _cout(dossier, resultat, reprise):
     """Ce qu'un lancement de Claude Code a coûté, en dollars, au prix de l'API, d'après son événement final.
 
     Claude Code y donne le coût de toute la session depuis son premier message (`total_cost_usd`), pas
     celui du lancement : on retient donc, dans `cout.json`, le total déjà vu pour cette session, et on
-    rend la différence. Une session neuve repart de zéro.
+    rend la différence. Une session neuve repart de zéro. Une session reprise (`reprise`) dont on n'a
+    encore rien retenu a un passé qu'on ne connaît pas : ce lancement-là n'est pas compté, pour ne pas
+    faire payer d'un coup tout ce qui s'est dit avant.
     """
     total = resultat.get("total_cost_usd")
     if isinstance(total, bool) or not isinstance(total, (int, float)) or total <= 0:
@@ -175,9 +183,12 @@ def _cout(dossier, resultat):
             vu = json.load(f)
     except (OSError, ValueError):
         vu = {}
-    deja = vu.get("dollars", 0.0) if vu.get("session") == session else 0.0
+    connue = vu.get("session") == session
+    deja = vu.get("dollars", 0.0) if connue else 0.0
     with open(chemin, "w", encoding="utf-8") as f:
         json.dump({"session": session, "dollars": total}, f)
+    if reprise and not connue:
+        return 0.0
     # Un total plus petit que le précédent : Claude Code a recompté à partir de zéro, tout est à compter.
     return total - deja if total >= deja else float(total)
 
@@ -213,7 +224,7 @@ def compacter(dossier, meta):
         if e.get("type") == "system" and e.get("subtype") == "compact_boundary":
             jetons = (e.get("compact_metadata") or {}).get("post_tokens") or 0
         elif e.get("type") == "result":
-            dollars = _cout(dossier, e)
+            dollars = _cout(dossier, e, reprise=True)
     return jetons, dollars
 
 
@@ -277,7 +288,7 @@ def _un_essai(dossier, session, texte):
             fini = True
             if contexte:
                 yield {"type": "contexte", "jetons": contexte}
-            dollars = _cout(dossier, e)
+            dollars = _cout(dossier, e, reprise=bool(session))
             if dollars:
                 yield {"type": "cout", "dollars": dollars}
             if e.get("is_error"):
