@@ -10,6 +10,8 @@ Réglages, par l'environnement :
     APPRENDRE_TRANSCRIPTION_LANGUE   défaut : fr-FR ; vide pour laisser le modèle détecter la langue
     APPRENDRE_TRANSCRIPTION_MODE     smart (défaut : sans les « euh » ni les faux départs, ponctué)
                                      ou verbatim (mot pour mot)
+    APPRENDRE_TRANSCRIPTION_PRIX     dollars par million de jetons lus par le modèle (défaut : 2,
+                                     le tarif de gemini-3.5-transcribe), pour compter ce que coûte la dictée
 """
 
 import base64
@@ -74,8 +76,20 @@ def texte_de(reponse):
     return " ".join(m.strip() for m in morceaux if m.strip())
 
 
+def cout_de(reponse):
+    """Ce que la transcription a coûté, en dollars, d'après les jetons que l'API dit avoir lus."""
+    usage = reponse.get("usage") or {}
+    jetons = usage.get("total_tokens") or usage.get("total_input_tokens") or 0
+    if isinstance(jetons, bool) or not isinstance(jetons, (int, float)):
+        return 0.0
+    return jetons * float(os.environ.get("APPRENDRE_TRANSCRIPTION_PRIX", "2")) / 1_000_000
+
+
 def transcrire(audio, genre, vocabulaire=()):
-    """Rend le texte dit dans l'enregistrement. `vocabulaire` : des termes attendus (les titres des nœuds)."""
+    """Rend le texte dit dans l'enregistrement, et ce que la transcription a coûté, en dollars.
+
+    `vocabulaire` : des termes attendus (les titres des nœuds).
+    """
     demande = urllib.request.Request(
         ADRESSE,
         data=json.dumps(requete(audio, genre, vocabulaire)).encode(),
@@ -94,4 +108,4 @@ def transcrire(audio, genre, vocabulaire=()):
         raise Echec(f"Gemini ne répond pas : {e}") from None
     if reponse.get("status") not in (None, "completed"):
         raise Echec(f"La transcription n'a pas abouti ({reponse.get('status')}).")
-    return texte_de(reponse)
+    return texte_de(reponse), cout_de(reponse)

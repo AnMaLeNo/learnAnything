@@ -126,6 +126,7 @@ def repondre(dossier, meta, texte):
       {"type": "message", "texte": "…"}       un message du tuteur, complet
       {"type": "outil", "outil": nom, "entree": {…}}   un outil des nœuds a réussi
       {"type": "contexte", "jetons": n}       la taille de la session après ce tour
+      {"type": "cout", "dollars": x}          ce que ce tour a coûté, au prix de l'API, d'après Claude Code
       {"type": "fin"}                         le tour est fini
       {"type": "erreur", "message": "…"}      le tour a échoué
     """
@@ -157,13 +158,38 @@ def _lu(usage):
     return sum(usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
 
 
+def _cout(dossier, resultat):
+    """Ce qu'un lancement de Claude Code a coûté, en dollars, au prix de l'API, d'après son événement final.
+
+    Claude Code y donne le coût de toute la session depuis son premier message (`total_cost_usd`), pas
+    celui du lancement : on retient donc, dans `cout.json`, le total déjà vu pour cette session, et on
+    rend la différence. Une session neuve repart de zéro.
+    """
+    total = resultat.get("total_cost_usd")
+    if isinstance(total, bool) or not isinstance(total, (int, float)) or total <= 0:
+        return 0.0
+    session = resultat.get("session_id")
+    chemin = os.path.join(dossier, "cout.json")
+    try:
+        with open(chemin, encoding="utf-8") as f:
+            vu = json.load(f)
+    except (OSError, ValueError):
+        vu = {}
+    deja = vu.get("dollars", 0.0) if vu.get("session") == session else 0.0
+    with open(chemin, "w", encoding="utf-8") as f:
+        json.dump({"session": session, "dollars": total}, f)
+    # Un total plus petit que le précédent : Claude Code a recompté à partir de zéro, tout est à compter.
+    return total - deja if total >= deja else float(total)
+
+
 def compacter(dossier, meta):
     """Fait résumer la session d'un parcours par Claude Code (`/compact`).
 
-    Rend la taille de la session après coup, en jetons, ou None si rien n'a été compacté.
+    Rend la taille de la session après coup, en jetons (None si rien n'a été compacté),
+    et ce que le résumé a coûté, en dollars.
     """
     if not meta.get("session"):
-        return None
+        return None, 0.0
     _ecrire_consignes(dossier, meta)
     try:
         sortie = subprocess.run(
@@ -177,15 +203,18 @@ def compacter(dossier, meta):
             timeout=DELAI_COMPACTAGE,
         ).stdout
     except (OSError, subprocess.TimeoutExpired):
-        return None
+        return None, 0.0
+    jetons, dollars = None, 0.0
     for ligne in sortie.splitlines():
         try:
             e = json.loads(ligne)
         except ValueError:
             continue
         if e.get("type") == "system" and e.get("subtype") == "compact_boundary":
-            return (e.get("compact_metadata") or {}).get("post_tokens") or 0
-    return None
+            jetons = (e.get("compact_metadata") or {}).get("post_tokens") or 0
+        elif e.get("type") == "result":
+            dollars = _cout(dossier, e)
+    return jetons, dollars
 
 
 def _un_essai(dossier, session, texte):
@@ -248,6 +277,9 @@ def _un_essai(dossier, session, texte):
             fini = True
             if contexte:
                 yield {"type": "contexte", "jetons": contexte}
+            dollars = _cout(dossier, e)
+            if dollars:
+                yield {"type": "cout", "dollars": dollars}
             if e.get("is_error"):
                 yield {"type": "erreur", "message": str(e.get("result") or e.get("subtype") or "erreur inconnue")}
             else:

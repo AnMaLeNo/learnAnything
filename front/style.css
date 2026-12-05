@@ -61,6 +61,35 @@ header select {
   background: var(--papier);
   padding: 0.45rem 0.5rem;
 }
+#moi { position: relative; }
+#moi summary {
+  list-style: none;
+  display: flex;
+  padding: 0.5rem;
+  border: 1px solid var(--trait);
+  border-radius: 8px;
+  cursor: pointer;
+}
+#moi summary::-webkit-details-marker { display: none; }
+#moi summary svg { width: 1.15rem; height: 1.15rem; }
+#moi > div {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 0.4rem);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 13rem;
+  max-width: 80vw;
+  padding: 0.8rem 0.9rem;
+  background: var(--papier);
+  border: 1px solid var(--trait);
+  border-radius: 10px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.12);
+}
+#moi p { margin: 0; color: var(--doux); font-size: 0.9rem; overflow-wrap: anywhere; }
+#moi a { color: var(--accent); }
 
 #creation { padding: 1rem 0.9rem; max-width: 46rem; width: 100%; margin: 0 auto; overflow-y: auto; }
 #creation h2 { font-size: 1.1rem; margin: 0 0 0.6rem; }
@@ -182,6 +211,7 @@ header select {
 #micro[data-etat="ecoute"] svg { animation: ecoute 1.2s ease-in-out infinite; }
 #micro[data-etat="transcrit"] svg { animation: ecoute 0.6s ease-in-out infinite; }
 @keyframes ecoute { 50% { opacity: 0.3; } }
+#limite { margin: 0; padding: 0.6rem 0.9rem; font-size: 0.95rem; background: var(--accent-clair); border-top: 1px solid var(--trait); }
 #dictee-note { margin: 0; padding: 0.35rem 0.9rem; font-size: 0.9rem; background: var(--papier); border-top: 1px solid var(--trait); }
 
 /* Nœuds */
@@ -217,3 +247,28 @@ header select {
   #vues > section { display: flex !important; }
   #vues > #noeuds { flex: 0 0 22rem; border-left: 1px solid var(--trait); }
 }
+
+/* La page de gestion, pour le propriétaire. */
+body.gestion { display: block; height: auto; }
+.gestion header a { color: var(--accent); }
+.gestion main { max-width: 52rem; margin: 0 auto; padding: 0.5rem 0.9rem 3rem; }
+.gestion section { margin-top: 1.6rem; }
+.gestion h2 { font-size: 1.1rem; margin: 0 0 0.4rem; }
+.gestion h2 span { font-weight: 400; color: var(--doux); }
+.gestion .aide { margin: 0 0 0.8rem; color: var(--doux); font-size: 0.92rem; max-width: 44rem; }
+.gestion .aide a { color: var(--accent); }
+.gestion .ligne { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin: 0; }
+.gestion input[type="number"] {
+  width: 6rem;
+  border: 1px solid var(--trait);
+  border-radius: 8px;
+  background: var(--papier);
+  padding: 0.4rem 0.5rem;
+}
+.gestion .defile { overflow-x: auto; background: var(--papier); border: 1px solid var(--trait); border-radius: 10px; margin-bottom: 0.8rem; }
+.gestion table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.gestion th, .gestion td { text-align: left; padding: 0.6rem 0.8rem; border-bottom: 1px solid var(--trait); vertical-align: middle; }
+.gestion tr:last-child td { border-bottom: 0; }
+.gestion th { font-size: 0.85rem; font-weight: 600; color: var(--doux); }
+.gestion td .ligne { flex-wrap: nowrap; }
+.gestion .atteinte { color: var(--alerte); font-size: 0.85rem; white-space: nowrap; }

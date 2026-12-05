@@ -12,6 +12,16 @@
     <h1>learnAnything</h1>
     <select id="choix" aria-label="Parcours" hidden></select>
     <button id="nouveau" type="button">＋ Parcours</button>
+    <details id="moi" hidden>
+      <summary aria-label="Mon compte" title="Mon compte">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+      </summary>
+      <div>
+        <p id="moi-adresse"></p>
+        <a id="moi-gestion" href="gestion" hidden>Gestion</a>
+        <a id="moi-sortie" hidden>Se déconnecter</a>
+      </div>
+    </details>
   </header>
 
   <form id="creation" hidden>
@@ -46,6 +56,7 @@ Profil : dernière année de licence ou de master dans un domaine quantitatif (i
     <section id="discussion">
       <div id="fil" aria-live="polite"></div>
       <p id="dictee-note" class="alerte" hidden></p>
+      <p id="limite" hidden></p>
       <form id="saisie">
         <textarea id="texte" rows="1" placeholder="Écris ici…" required></textarea>
         <button type="button" id="micro" data-etat="repos" aria-label="Dicter" title="Dicter" hidden>

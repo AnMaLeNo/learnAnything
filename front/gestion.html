@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gestion · learnAnything</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="gestion">
+  <header>
+    <h1>Gestion</h1>
+    <a href="./">← learnAnything</a>
+  </header>
+  <main>
+    <p id="panne" class="alerte" hidden></p>
+
+    <section>
+      <h2>Limite par mois</h2>
+      <p class="aide">Ce que chaque personne peut dépenser par mois, en dollars, au prix que ses échanges avec le tuteur coûteraient par l'API. Arrivée à sa limite, elle peut tout relire mais plus écrire au tuteur, jusqu'au <span id="reprise"></span>. Toi, tu n'as pas de limite.</p>
+      <form id="defaut" class="ligne">
+        <label for="defaut-dollars">Pour tout le monde</label>
+        <input id="defaut-dollars" type="number" min="0" step="0.5" inputmode="decimal" required>
+        <span>$ par mois</span>
+        <button type="submit">Enregistrer</button>
+      </form>
+    </section>
+
+    <section>
+      <h2>Personnes <span id="mois"></span></h2>
+      <p class="aide">Celles qui sont déjà venues. Une limite laissée vide suit la limite de tout le monde.</p>
+      <div class="defile">
+        <table>
+          <thead><tr><th>Personne</th><th>Parcours</th><th>Dépensé ce mois-ci</th><th>Sa limite ($ par mois)</th></tr></thead>
+          <tbody id="personnes"></tbody>
+        </table>
+      </div>
+      <p id="portail" class="aide" hidden>Pour inviter quelqu'un ou lui retirer l'accès : <a id="portail-lien" rel="noopener"></a></p>
+    </section>
+  </main>
+  <script src="gestion.js"></script>
+</body>
+</html>

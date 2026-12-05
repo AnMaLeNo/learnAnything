@@ -1,7 +1,9 @@
 """Tests du back, avec un faux tuteur à la place de Claude."""
 
+import http.server
 import json
 import os
+import socketserver
 import sys
 import tempfile
 import threading
@@ -12,7 +14,9 @@ import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "back"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tuteur"))
+import identite  # noqa: E402
 import noeuds  # noqa: E402
+import personnes  # noqa: E402
 import serveur  # noqa: E402
 import transcription  # noqa: E402
 import tuteur  # noqa: E402
@@ -30,21 +34,41 @@ def faux_tuteur(dossier, meta, texte):
     yield {"type": "outil", "outil": "creer_noeud", "entree": {"titre": f"Notion de {texte}"}}
     # La taille de la session : le back la note, le front ne la reçoit pas.
     yield {"type": "contexte", "jetons": 120_000 if texte == "long" else 5_000}
+    # Ce que le tour a coûté : le back le compte à la personne, le front ne le reçoit pas.
+    yield {"type": "cout", "dollars": 2.0 if texte.startswith("cher") else 0.25}
     yield {"type": "fin"}
+
+
+class FauxPortier:
+    """À la place de portier : le cookie « qui=<prénom> » dit qui est là ; Antoine est le propriétaire."""
+
+    deconnexion = "/_portier/deconnexion"
+
+    def qui(self, cookie):
+        prenom = cookie.removeprefix("qui=") if cookie.startswith("qui=") else ""
+        if prenom == "panne":
+            raise identite.Injoignable("socket fermé")
+        return {"email": f"{prenom}@exemple.com", "proprietaire": prenom == "antoine"} if prenom else None
+
+    def portail(self):
+        return "https://auth.exemple.com"
 
 
 class ServeurTest(unittest.TestCase):
     def fausse_dictee(self, audio, genre, vocabulaire):
-        """À la place de Gemini : note ce qu'elle reçoit et rend un texte."""
+        """À la place de Gemini : note ce qu'elle reçoit, rend un texte et ce qu'il a coûté."""
         self.dictees.append((audio, genre, list(vocabulaire)))
         if audio == b"panne":
             raise transcription.Echec("Gemini ne répond pas.")
-        return "Bonjour le tuteur."
+        return "Bonjour le tuteur.", 0.01
 
     def setUp(self):
         self.donnees = tempfile.TemporaryDirectory()
         self.dictees = []
-        self.serveur = serveur.servir(self.donnees.name, "127.0.0.1", 0, faux_tuteur, self.fausse_dictee)
+        self.demarrer()
+
+    def demarrer(self):
+        self.serveur = serveur.servir(self.donnees.name, "127.0.0.1", 0, faux_tuteur, self.fausse_dictee, identite=FauxPortier())
         self.base = f"http://127.0.0.1:{self.serveur.server_address[1]}"
         threading.Thread(target=self.serveur.serve_forever, daemon=True).start()
 
@@ -53,8 +77,10 @@ class ServeurTest(unittest.TestCase):
         self.serveur.server_close()
         self.donnees.cleanup()
 
-    def appel(self, chemin, corps=None, genre="application/json"):
+    def appel(self, chemin, corps=None, genre="application/json", qui="alice"):
         requete = urllib.request.Request(self.base + chemin)
+        if qui:
+            requete.add_header("Cookie", f"qui={qui}")
         if corps is not None:
             requete.data = corps if isinstance(corps, bytes) else json.dumps(corps).encode()
             requete.add_header("Content-Type", genre)
@@ -64,13 +90,18 @@ class ServeurTest(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, e.headers.get_content_type(), e.read().decode()
 
-    def creer(self):
-        code, _, corps = self.appel("/api/parcours", {"nom": "Stage ML", "objectif": "Décrocher le stage.", "depart": "Les additions."})
+    def creer(self, qui="alice"):
+        code, _, corps = self.appel("/api/parcours", {"nom": "Stage ML", "objectif": "Décrocher le stage.", "depart": "Les additions."}, qui=qui)
         self.assertEqual(code, 201)
         return json.loads(corps)["id"]
 
-    def parler(self, identifiant, texte):
-        code, genre, corps = self.appel(f"/api/parcours/{identifiant}/messages", {"texte": texte})
+    def lire(self, chemin, qui="alice"):
+        code, _, corps = self.appel(chemin, qui=qui)
+        self.assertEqual(code, 200, corps)
+        return json.loads(corps)
+
+    def parler(self, identifiant, texte, qui="alice"):
+        code, genre, corps = self.appel(f"/api/parcours/{identifiant}/messages", {"texte": texte}, qui=qui)
         self.assertEqual((code, genre), (200, "text/event-stream"))
         return [json.loads(bloc[6:]) for bloc in corps.split("\n\n") if bloc.startswith("data: ")]
 
@@ -84,7 +115,7 @@ class ServeurTest(unittest.TestCase):
             self.assertEqual(self.appel(chemin)[0], 404, chemin)
 
     def test_parcours_et_conversation(self):
-        self.assertEqual(json.loads(self.appel("/api/parcours")[2]), {"parcours": [], "dictee": True})
+        self.assertEqual(json.loads(self.appel("/api/parcours")[2]), {"parcours": []})
         identifiant = self.creer()
         self.assertEqual(identifiant, "stage-ml")
         self.assertEqual(self.creer(), "stage-ml-2")
@@ -120,6 +151,101 @@ class ServeurTest(unittest.TestCase):
         self.assertEqual(self.appel("/api/parcours/inconnu")[0], 404)
         self.assertEqual(self.appel("/api/parcours/inconnu/messages", {"texte": "x"})[0], 404)
 
+    def test_chacun_ses_parcours(self):
+        d_alice, d_bob = self.creer("alice"), self.creer("bob")
+        self.parler(d_alice, "gradient", "alice")
+        self.assertEqual([p["id"] for p in self.lire("/api/parcours", "alice")["parcours"]], [d_alice])
+        self.assertEqual([p["id"] for p in self.lire("/api/parcours", "bob")["parcours"]], [d_bob])
+        # Le parcours d'un autre est introuvable, pour tout le monde, le propriétaire compris.
+        for qui in ("bob", "antoine"):
+            self.assertEqual(self.appel(f"/api/parcours/{d_alice}", qui=qui)[0], 404)
+            self.assertEqual(self.appel(f"/api/parcours/{d_alice}/messages", {"texte": "x"}, qui=qui)[0], 404)
+            self.assertEqual(self.appel(f"/api/parcours/{d_alice}/transcription", b"son", "audio/webm", qui=qui)[0], 404)
+        self.assertEqual(len(self.lire(f"/api/parcours/{d_alice}", "alice")["messages"]), 3)
+        moi = self.lire("/api/moi", "alice")
+        self.assertEqual((moi["email"], moi["proprietaire"], moi["bloquee"], moi["dictee"]), ("alice@exemple.com", False, False, True))
+        self.assertEqual(moi["deconnexion"], "/_portier/deconnexion")
+
+    def test_sans_identite_on_n_entre_pas(self):
+        identifiant = self.creer()
+        for chemin in ("/api/moi", "/api/parcours", f"/api/parcours/{identifiant}", "/api/gestion", "/gestion"):
+            self.assertEqual(self.appel(chemin, qui=None)[0], 401, chemin)
+        self.assertEqual(self.appel("/api/parcours", {"nom": "x", "objectif": "x", "depart": "x"}, qui=None)[0], 401)
+        self.assertEqual(self.appel(f"/api/parcours/{identifiant}/messages", {"texte": "x"}, qui=None)[0], 401)
+        # Portier ne répond pas : on ne sait pas qui est là, donc personne n'entre.
+        self.assertEqual(self.appel("/api/parcours", qui="panne")[0], 503)
+
+    def test_limite_du_mois(self):
+        identifiant = self.creer()
+        self.parler(identifiant, "cher 1")  # 2 $
+        self.assertFalse(self.lire("/api/moi")["bloquee"])
+        self.parler(identifiant, "cher 2")
+        self.parler(identifiant, "cher 3")  # 6 $ : la limite par défaut, 5 $, est passée
+        moi = self.lire("/api/moi")
+        self.assertTrue(moi["bloquee"])
+        self.assertIn("limite", moi["message"])
+        code, _, corps = self.appel(f"/api/parcours/{identifiant}/messages", {"texte": "encore"})
+        self.assertEqual((code, json.loads(corps)["erreur"]), (429, moi["message"]))
+        self.assertEqual(self.appel(f"/api/parcours/{identifiant}/transcription", b"son", "audio/webm")[0], 429)
+        # Elle relit tout, et les autres ne sont pas touchés.
+        self.assertEqual(len(self.lire(f"/api/parcours/{identifiant}")["messages"]), 9)
+        self.parler(self.creer("bob"), "cher", "bob")
+        # Le propriétaire n'a pas de limite.
+        d_antoine = self.creer("antoine")
+        for n in range(4):
+            self.parler(d_antoine, f"cher {n}", "antoine")
+        self.assertFalse(self.lire("/api/moi", "antoine")["bloquee"])
+        # La dépense survit à un redémarrage : elle est relue dans le journal.
+        self.serveur.shutdown()
+        self.serveur.server_close()
+        self.demarrer()
+        self.assertTrue(self.lire("/api/moi")["bloquee"])
+        # Le propriétaire relève sa limite : elle peut de nouveau écrire.
+        alice = next(p for p in self.lire("/api/gestion", "antoine")["personnes"] if p["email"] == "alice@exemple.com")
+        self.assertEqual((alice["consomme"], alice["bloquee"], alice["limite"], alice["parcours"]), (6.0, True, None, 1))
+        self.assertEqual(self.appel(f"/api/gestion/personnes/{alice['id']}/limite", {"dollars": 10}, qui="antoine")[0], 200)
+        self.assertFalse(self.lire("/api/moi")["bloquee"])
+        self.parler(identifiant, "suite")
+
+    def test_gestion(self):
+        self.creer("alice")
+        # Réservée au propriétaire : pour les autres, elle n'existe pas.
+        for chemin in ("/gestion", "/gestion.js", "/api/gestion"):
+            self.assertEqual(self.appel(chemin, qui="alice")[0], 404, chemin)
+            self.assertEqual(self.appel(chemin, qui="antoine")[0], 200, chemin)
+        self.assertEqual(self.appel("/api/gestion/limite", {"dollars": 0}, qui="alice")[0], 404)
+        gestion = self.lire("/api/gestion", "antoine")
+        self.assertEqual((gestion["limite"], gestion["portail"]), (personnes.LIMITE, "https://auth.exemple.com"))
+        self.assertEqual([(p["email"], p["proprietaire"]) for p in gestion["personnes"]],
+                         [("antoine@exemple.com", True), ("alice@exemple.com", False)])
+        alice = gestion["personnes"][1]["id"]
+        # Une limite pour tout le monde, puis une limite propre à Alice, puis le retour à celle de tout le monde.
+        code, _, corps = self.appel("/api/gestion/limite", {"dollars": 0.2}, qui="antoine")
+        self.assertEqual((code, json.loads(corps)["limite"]), (200, 0.2))
+        self.parler(self.creer("alice"), "gradient")  # 0,25 $
+        self.assertTrue(self.lire("/api/moi")["bloquee"])
+        self.appel(f"/api/gestion/personnes/{alice}/limite", {"dollars": 3}, qui="antoine")
+        self.assertFalse(self.lire("/api/moi")["bloquee"])
+        self.appel(f"/api/gestion/personnes/{alice}/limite", {"dollars": None}, qui="antoine")
+        self.assertTrue(self.lire("/api/moi")["bloquee"])
+        for refuse in ({"dollars": -1}, {"dollars": "5"}, {"dollars": True}, {}):
+            self.assertEqual(self.appel("/api/gestion/limite", refuse, qui="antoine")[0], 400, refuse)
+        self.assertEqual(self.appel("/api/gestion/personnes/absent/limite", {"dollars": 1}, qui="antoine")[0], 404)
+
+    def test_les_parcours_d_avant_les_comptes_reviennent_au_proprietaire(self):
+        ancien = self.creer("alice")
+        depot = self.serveur.RequestHandlerClass.application.depot
+        meta = depot.meta(ancien)
+        del meta["personne"]
+        with open(os.path.join(depot.dossier(ancien), "parcours.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f)
+        self.serveur.shutdown()
+        self.serveur.server_close()
+        self.demarrer()
+        # Tant que le propriétaire n'est pas venu, personne ne le voit.
+        self.assertEqual(self.lire("/api/parcours", "alice")["parcours"], [])
+        self.assertEqual([p["id"] for p in self.lire("/api/parcours", "antoine")["parcours"]], [ancien])
+        self.assertEqual(self.lire("/api/parcours", "alice")["parcours"], [])
 
     def test_dictee(self):
         identifiant = self.creer()
@@ -127,6 +253,9 @@ class ServeurTest(unittest.TestCase):
         chemin = f"/api/parcours/{identifiant}/transcription"
         code, _, corps = self.appel(chemin, b"\x1aE\xdf\xa3du son", "audio/webm;codecs=opus")
         self.assertEqual((code, json.loads(corps)), (200, {"texte": "Bonjour le tuteur."}))
+        # La dictée est comptée à la personne, comme le tuteur (0,25 $ le tour, 0,01 $ la dictée).
+        alice = self.serveur.RequestHandlerClass.application.personnes
+        self.assertAlmostEqual(alice.consomme(alice.venir("alice@exemple.com", False)["id"]), 0.26)
         # L'enregistrement arrive tel quel, et les titres des nœuds servent de vocabulaire.
         self.assertEqual(self.dictees, [(b"\x1aE\xdf\xa3du son", "audio/webm", ["Notion de gradient"])])
         self.assertEqual(self.appel(chemin, b"son", "audio/mp4")[0], 200)
@@ -181,6 +310,17 @@ class ConsignesTest(unittest.TestCase):
         self.assertNotIn("--disable-slash-commands", tuteur.commande("/donnees/parcours/x", "abc", compacter=True))
 
 
+class CoutTest(unittest.TestCase):
+    def test_le_cout_d_un_tour_est_ce_qui_s_ajoute_au_total_de_la_session(self):
+        with tempfile.TemporaryDirectory() as dossier:
+            cout = lambda session, total: round(tuteur._cout(dossier, {"session_id": session, "total_cost_usd": total}), 6)
+            # Claude Code donne le coût de toute la session : chaque tour ne compte que sa part.
+            self.assertEqual([cout("s1", 0.04), cout("s1", 0.05), cout("s1", 0.12)], [0.04, 0.01, 0.07])
+            # Une session neuve repart de zéro ; un total qui recule aussi.
+            self.assertEqual([cout("s2", 0.03), cout("s2", 0.01)], [0.03, 0.01])
+            self.assertEqual(tuteur._cout(dossier, {"session_id": "s2"}), 0.0)
+
+
 class TranscriptionTest(unittest.TestCase):
     def test_demande_a_gemini(self):
         os.environ["APPRENDRE_GEMINI_CLE"] = "cle-d-essai"
@@ -196,6 +336,9 @@ class TranscriptionTest(unittest.TestCase):
         reponse = {"id": "i", "status": "completed", "steps": [{"type": "model_output", "content": [{"text": " Bonjour. "}]}]}
         self.assertEqual(transcription.texte_de(reponse), "Bonjour.")
         self.assertEqual(transcription.texte_de({"status": "completed"}), "")
+        # Le prix : 2 $ le million de jetons lus par le modèle.
+        self.assertAlmostEqual(transcription.cout_de({"usage": {"total_tokens": 1500, "total_input_tokens": 1400}}), 0.003)
+        self.assertEqual(transcription.cout_de({"status": "completed"}), 0.0)
         # La clé de Gemini reste au back : le tuteur ne la reçoit pas.
         self.assertNotIn("APPRENDRE_GEMINI_CLE", tuteur.environnement())
 
@@ -218,7 +361,7 @@ class ReposTest(unittest.TestCase):
         self.journal.append(f"compactage à {meta['contexte']}")
         self.reprendre.wait(5)
         self.journal.append("compactage fini")
-        return 2_000
+        return 2_000, 0.5
 
     def application(self, **reglages):
         return serveur.Application(self.donnees.name, self.tuteur, compacter=self.compacter, seuil=100_000, **reglages)
@@ -234,7 +377,8 @@ class ReposTest(unittest.TestCase):
 
     def test_compactage_au_repos(self):
         app = self.application(repos=0.05)
-        identifiant = app.depot.creer("Stage ML", "Décrocher le stage.", "Les additions.")
+        alice = app.personnes.venir("alice@exemple.com", False)["id"]
+        identifiant = app.depot.creer("Stage ML", "Décrocher le stage.", "Les additions.", alice)
         # Une petite session n'est pas compactée.
         self.assertNotIn("contexte", self.parler(app, identifiant, "court"))
         self.assertEqual(app.depot.meta(identifiant)["contexte"], 5_000)
@@ -250,10 +394,12 @@ class ReposTest(unittest.TestCase):
         self.reprendre.set()
         list(tour.suivre())
         self.assertEqual(self.journal, ["tour court", "tour long", "compactage à 120000", "compactage fini", "tour suite"])
+        # Trois tours à 0,25 $ et le résumé à 0,50 $, comptés à la personne du parcours.
+        self.assertAlmostEqual(app.personnes.consomme(alice), 1.25)
 
     def test_pas_de_compactage_tant_qu_on_travaille(self):
         app = self.application(repos=0.3)
-        identifiant = app.depot.creer("Stage ML", "Décrocher le stage.", "Les additions.")
+        identifiant = app.depot.creer("Stage ML", "Décrocher le stage.", "Les additions.", "p1")
         self.parler(app, identifiant, "long")
         time.sleep(0.15)
         self.parler(app, identifiant, "long")  # le repos repart de zéro
@@ -264,7 +410,7 @@ class ReposTest(unittest.TestCase):
 
     def test_au_demarrage_un_parcours_quitte_depuis_peu_retrouve_son_minuteur(self):
         depot = serveur.Depot(self.donnees.name)
-        recent, ancien = depot.creer("Récent", "x", "y"), depot.creer("Ancien", "x", "y")
+        recent, ancien = depot.creer("Récent", "x", "y", "p1"), depot.creer("Ancien", "x", "y", "p1")
         depot.noter(recent, session="s", contexte=120_000, dernier_tour=time.time() - 10)
         depot.noter(ancien, session="s", contexte=120_000, dernier_tour=time.time() - 2 * 3600)
         self.application(repos=10.05)
@@ -273,20 +419,22 @@ class ReposTest(unittest.TestCase):
         self.assertEqual(self.journal, ["compactage à 120000", "compactage fini"])
 
 
-class SansDicteeTest(unittest.TestCase):
-    """Sans clé Gemini, le front n'affiche pas de micro et le back refuse les enregistrements."""
+class SeuleTest(unittest.TestCase):
+    """Sans portier ni clé Gemini : le serveur est à une seule personne, sa propriétaire, et n'a pas de micro."""
 
-    def test_sans_dictee(self):
+    def test_seule_et_sans_dictee(self):
         with tempfile.TemporaryDirectory() as donnees:
-            app = serveur.Application(donnees, faux_tuteur)
-            self.assertIsNone(app.transcrire)
             sans = serveur.servir(donnees, "127.0.0.1", 0, faux_tuteur)
+            app = sans.RequestHandlerClass.application
+            self.assertIsNone(app.transcrire)
             threading.Thread(target=sans.serve_forever, daemon=True).start()
             base = f"http://127.0.0.1:{sans.server_address[1]}"
             try:
-                with urllib.request.urlopen(base + "/api/parcours", timeout=10) as r:
-                    self.assertEqual(json.load(r), {"parcours": [], "dictee": False})
-                envoi = urllib.request.Request(base + "/api/parcours/x/transcription", data=b"son", headers={"Content-Type": "audio/webm"})
+                with urllib.request.urlopen(base + "/api/moi", timeout=10) as r:
+                    self.assertEqual(json.load(r), {"email": "local", "proprietaire": True, "bloquee": False,
+                                                    "message": None, "deconnexion": None, "dictee": False})
+                identifiant = app.depot.creer("x", "x", "x", app.personnes.venir("local", True)["id"])
+                envoi = urllib.request.Request(f"{base}/api/parcours/{identifiant}/transcription", data=b"son", headers={"Content-Type": "audio/webm"})
                 with self.assertRaises(urllib.error.HTTPError) as refus:
                     urllib.request.urlopen(envoi, timeout=10)
                 self.assertEqual(refus.exception.code, 503)
@@ -294,6 +442,70 @@ class SansDicteeTest(unittest.TestCase):
                 sans.shutdown()
                 sans.server_close()
 
+
+class PortierTest(unittest.TestCase):
+    """Le back demande à portier, par son socket, à qui appartient le cookie d'une requête."""
+
+    def setUp(self):
+        dossier = tempfile.TemporaryDirectory()
+        self.addCleanup(dossier.cleanup)
+        self.chemin = os.path.join(dossier.name, "portier.sock")
+        self.demandes = demandes = []
+
+        class Faux(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def repondre(self, code, corps):
+                corps = json.dumps(corps).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(corps)))
+                self.end_headers()
+                self.wfile.write(corps)
+
+            def do_GET(self):
+                self.repondre(200, {"front": "https://auth.exemple.com", "adresse": "https://auth-pc.exemple.com"})
+
+            def do_POST(self):
+                demande = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                demandes.append((self.path, demande))
+                if demande["cookie"] == "portier_app=bon":
+                    return self.repondre(200, {"email": "Alice@Exemple.com", "proprietaire": False})
+                if demande["cookie"] == "portier_app=bizarre":
+                    return self.repondre(500, {"error": "boum"})
+                self.repondre(401, {"error": "pas de session valable pour cet hôte"})
+
+        class Serveur(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+            daemon_threads = True
+
+            def get_request(self):  # BaseHTTPRequestHandler attend une adresse (hôte, port)
+                return super().get_request()[0], ("portier", 0)
+
+        self.faux = Serveur(self.chemin, Faux)
+        threading.Thread(target=self.faux.serve_forever, daemon=True).start()
+        self.addCleanup(self.faux.server_close)
+        self.addCleanup(self.faux.shutdown)
+
+    def test_qui(self):
+        portier = identite.Portier(self.chemin, "learn.exemple.com")
+        self.assertEqual(portier.qui("portier_app=bon"), {"email": "alice@exemple.com", "proprietaire": False})
+        # L'hôte vient des réglages, le cookie est transmis tel quel.
+        self.assertEqual(self.demandes, [("/session", {"hote": "learn.exemple.com", "cookie": "portier_app=bon"})])
+        # Une réponse est gardée une minute : portier n'est pas rappelé à chaque requête.
+        portier.qui("portier_app=bon")
+        self.assertEqual(len(self.demandes), 1)
+        # Pas de session : personne. Sans cookie, inutile de demander.
+        self.assertIsNone(portier.qui("portier_app=faux"))
+        self.assertIsNone(portier.qui(""))
+        self.assertEqual(len(self.demandes), 2)
+        self.assertEqual(portier.portail(), "https://auth.exemple.com")
+
+    def test_portier_ne_repond_pas(self):
+        with self.assertRaises(identite.Injoignable):
+            identite.Portier(self.chemin, "learn.exemple.com").qui("portier_app=bizarre")
+        with self.assertRaises(identite.Injoignable):
+            identite.Portier(self.chemin + ".absent", "learn.exemple.com").qui("portier_app=bon")
+        self.assertIsNone(identite.Portier(self.chemin + ".absent", "learn.exemple.com").portail())
 
 
 if __name__ == "__main__":

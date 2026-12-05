@@ -1,13 +1,16 @@
 """Les parcours d'apprentissage sur le disque.
 
 Un parcours, c'est un objectif, un point de départ, les nœuds (les notions
-apprises) et une conversation avec le tuteur. Chacun a son dossier sous
+apprises) et une conversation avec le tuteur. Il appartient à une personne
+(voir personnes.py), et elle seule le voit. Chacun a son dossier sous
 `<données>/parcours/<id>/` :
 
-    parcours.json    son nom, son objectif, son point de départ, la session du tuteur,
-                     la taille de cette session (en jetons) et l'heure du dernier tour
+    parcours.json    son nom, son objectif, son point de départ, la personne à qui il est,
+                     la session du tuteur, la taille de cette session (en jetons) et
+                     l'heure du dernier tour
     noeuds.json      les nœuds (écrit par le serveur MCP `noeuds` seulement)
     messages.jsonl   la conversation telle qu'elle s'affiche, une ligne par élément
+    consignes.md, cout.json   écrits par tuteur.py : le prompt du tuteur, et ce que sa session a déjà coûté
 """
 
 import json
@@ -52,16 +55,21 @@ class Depot:
         os.makedirs(self.racine, exist_ok=True)
         self._verrou = threading.Lock()
 
-    def dossier(self, identifiant):
-        """Le dossier d'un parcours existant. L'identifiant vient de l'URL : il est validé ici."""
+    def dossier(self, identifiant, personne=None):
+        """Le dossier d'un parcours existant. L'identifiant vient de l'URL : il est validé ici.
+
+        Avec `personne`, le parcours doit être le sien : celui d'un autre est introuvable pour elle.
+        """
         if not ID_VALIDE.fullmatch(identifiant or ""):
             raise Introuvable(identifiant)
         dossier = os.path.join(self.racine, identifiant)
         if not os.path.isfile(os.path.join(dossier, "parcours.json")):
             raise Introuvable(identifiant)
+        if personne is not None and self.meta(identifiant).get("personne") != personne:
+            raise Introuvable(identifiant)
         return dossier
 
-    def creer(self, nom, objectif, depart):
+    def creer(self, nom, objectif, depart, personne):
         nom = " ".join(nom.split())[:80]
         objectif, depart = objectif.strip(), depart.strip()
         if not nom:
@@ -81,21 +89,33 @@ class Depot:
             os.makedirs(dossier)
             _ecrire_json(
                 os.path.join(dossier, "parcours.json"),
-                {"nom": nom, "objectif": objectif, "depart": depart, "cree_le": maintenant(), "session": None},
+                {"nom": nom, "objectif": objectif, "depart": depart, "personne": personne,
+                 "cree_le": maintenant(), "session": None},
             )
         return identifiant
 
-    def lister(self):
+    def lister(self, personne=None):
+        """Les parcours d'une personne ; sans `personne`, tous (pour le back lui-même)."""
         parcours = []
         for identifiant in os.listdir(self.racine):
             try:
-                parcours.append(self.resume(identifiant))
+                if personne is None or self.meta(identifiant).get("personne") == personne:
+                    parcours.append(self.resume(identifiant))
             except Introuvable:
                 continue
         return sorted(parcours, key=lambda p: (p["cree_le"], p["id"]))
 
+    def proprietaires(self):
+        """Pour chaque parcours, la personne à qui il est (None : il date d'avant les comptes)."""
+        return {p["id"]: self.meta(p["id"]).get("personne") for p in self.lister()}
+
     def meta(self, identifiant):
-        return _lire_json(os.path.join(self.dossier(identifiant), "parcours.json"), {})
+        if not ID_VALIDE.fullmatch(identifiant or ""):
+            raise Introuvable(identifiant)
+        meta = _lire_json(os.path.join(self.racine, identifiant, "parcours.json"), None)
+        if meta is None:
+            raise Introuvable(identifiant)
+        return meta
 
     def resume(self, identifiant):
         meta = self.meta(identifiant)
@@ -109,7 +129,7 @@ class Depot:
         }
 
     def noter(self, identifiant, **champs):
-        """Note dans parcours.json ce que le back suit du tuteur : session, contexte, dernier_tour."""
+        """Note dans parcours.json ce que le back suit : session, contexte, dernier_tour, personne."""
         chemin = os.path.join(self.dossier(identifiant), "parcours.json")
         with self._verrou:
             _ecrire_json(chemin, {**_lire_json(chemin, {}), **champs})

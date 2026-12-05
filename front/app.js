@@ -7,6 +7,7 @@ const fil = $("fil");
 let courant = null; // identifiant du parcours ouvert
 let noeuds = []; // ses nœuds
 let occupe = false; // le tuteur est en train de répondre
+let bloquee = false; // la personne a atteint sa limite du mois : elle relit, mais n'envoie plus rien
 
 // ---------------------------------------------------------------- Markdown
 
@@ -231,7 +232,7 @@ function afficherMessage(m) {
 
 function attendre(oui) {
   occupe = oui;
-  $("envoyer").disabled = oui;
+  $("envoyer").disabled = oui || bloquee;
   const actuelle = fil.querySelector(".attente");
   if (oui && !actuelle) {
     const div = document.createElement("div");
@@ -296,9 +297,11 @@ async function envoyer(texte) {
       }
     }
     if (parcours === courant) attendre(false);
+    lireCompte().catch(() => {}); // ce tour a pu faire atteindre la limite du mois
   } catch (e) {
     // La liaison a pu se couper alors que le tuteur répond encore : on relit l'état du serveur.
     if (parcours === courant) await ouvrir(parcours, e.message);
+    lireCompte().catch(() => {});
   }
 }
 
@@ -311,7 +314,8 @@ async function api(chemin, corps) {
     body: JSON.stringify(corps),
   });
   const donnees = await reponse.json();
-  if (!reponse.ok) throw new Error(donnees.erreur || `Erreur ${reponse.status}`);
+  // Un 401 peut venir du proxy, quand la session a expiré : recharger la page ramène à la connexion.
+  if (!reponse.ok) throw new Error(donnees.erreur || (reponse.status === 401 ? "Tu n'es plus connecté : recharge la page." : `Erreur ${reponse.status}`));
   return donnees;
 }
 
@@ -340,9 +344,25 @@ async function ouvrir(identifiant, avertissement) {
   return p;
 }
 
+// Qui est connecté, et ce qu'il peut encore faire ce mois-ci.
+async function lireCompte() {
+  const moi = await api("api/moi");
+  bloquee = moi.bloquee;
+  $("limite").hidden = !bloquee;
+  $("limite").textContent = moi.message || "";
+  $("envoyer").disabled = occupe || bloquee;
+  micro.hidden = bloquee || !moi.dictee || !navigator.mediaDevices || !window.MediaRecorder;
+  // Seul sur sa machine, sans portier, il n'y a ni compte à montrer ni gestion à faire.
+  $("moi").hidden = !moi.deconnexion;
+  $("moi-adresse").textContent = moi.email;
+  $("moi-gestion").hidden = !moi.proprietaire;
+  $("moi-sortie").hidden = !moi.deconnexion;
+  if (moi.deconnexion) $("moi-sortie").href = moi.deconnexion;
+}
+
 async function demarrer() {
-  const { parcours, dictee } = await api("api/parcours");
-  micro.hidden = !dictee || !navigator.mediaDevices || !window.MediaRecorder;
+  await lireCompte();
+  const { parcours } = await api("api/parcours");
   const choix = $("choix");
   choix.textContent = "";
   for (const p of parcours) choix.add(new Option(p.nom, p.id));
@@ -395,7 +415,7 @@ saisie.addEventListener("keydown", (e) => {
 $("saisie").addEventListener("submit", (e) => {
   e.preventDefault();
   const texte = saisie.value.trim();
-  if (!texte || occupe || !courant) return;
+  if (!texte || occupe || bloquee || !courant) return;
   saisie.value = "";
   ajuster();
   envoyer(texte);
@@ -483,7 +503,12 @@ micro.addEventListener("click", () => {
   else if (micro.dataset.etat === "repos") commencerDictee();
 });
 
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#moi")) $("moi").open = false;
+});
+
 demarrer().catch((e) => {
   $("panne").hidden = false;
-  $("panne").textContent = `Le serveur ne répond pas : ${e.message}`;
+  // Une erreur du navigateur (TypeError) : le serveur est injoignable. Sinon, c'est lui qui dit ce qui ne va pas.
+  $("panne").textContent = e instanceof TypeError ? `Le serveur ne répond pas : ${e.message}` : e.message;
 });

@@ -2,12 +2,19 @@
 """Le back de learnAnything : sert le front, tient les parcours, fait parler le tuteur.
 
     GET  /                               le front
-    GET  /api/parcours                   la liste des parcours
+    GET  /api/moi                        la personne connectée, et si elle a atteint sa limite du mois
+    GET  /api/parcours                   la liste de ses parcours
     POST /api/parcours                   {"nom", "objectif", "depart"} : crée un parcours
     GET  /api/parcours/<id>              sa conversation, ses nœuds, et s'il est en train de répondre
     POST /api/parcours/<id>/messages     {"texte": …} : envoie un message au tuteur ; la réponse arrive
                                          au fil de l'eau (text/event-stream, un événement JSON par ligne « data: »)
     POST /api/parcours/<id>/transcription   un enregistrement de la voix (Content-Type: audio/…) : rend {"texte": …}
+
+Pour le propriétaire seulement (les autres reçoivent un 404) :
+    GET  /gestion                        la page de gestion : qui se sert de l'appli, combien, avec quelle limite
+    GET  /api/gestion                    les mêmes données
+    POST /api/gestion/limite             {"dollars": x} : la limite par mois de tout le monde, par défaut
+    POST /api/gestion/personnes/<id>/limite   {"dollars": x ou null} : une limite propre à quelqu'un
 
 Réglages, par l'environnement :
     APPRENDRE_DONNEES   dossier des données (défaut : ./donnees)
@@ -16,14 +23,19 @@ Réglages, par l'environnement :
     APPRENDRE_MODELE    modèle du tuteur (défaut : opus)
     APPRENDRE_EFFORT    niveau de raisonnement du tuteur (low, medium, high…)
     APPRENDRE_GEMINI_CLE   clé d'API Gemini, pour la dictée (voir transcription.py) ; sans elle, pas de micro
+    APPRENDRE_PORTIER, APPRENDRE_HOTE   d'où vient l'identité des personnes (voir identite.py)
 
 Quand un parcours reste REPOS secondes sans message et que la session de son
 tuteur est grosse, le back la fait compacter (voir tuteur.py) : elle est encore
 dans le cache de Claude, qui se perd au bout d'une heure, et la reprise coûtera
 ainsi bien moins cher.
 
-Aucune dépendance hors de la bibliothèque standard. Le serveur ne gère pas de
-comptes : il est fait pour une personne, derrière un proxy qui garde la porte.
+Chaque personne a ses parcours, et une limite de dépense par mois (voir
+personnes.py). Le serveur n'a pas de connexion à lui : il demande à portier, qui
+garde la porte, à qui appartient chaque requête. Une requête sans identité est
+refusée.
+
+Aucune dépendance hors de la bibliothèque standard.
 """
 
 import json
@@ -35,15 +47,19 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import identite as identites  # noqa: E402
 import transcription  # noqa: E402
 import tuteur  # noqa: E402
 from parcours import Depot, Introuvable  # noqa: E402
+from personnes import Personnes, mois_courant, reprise  # noqa: E402
 
 FRONT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "front")
 FICHIERS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/gestion": ("gestion.html", "text/html; charset=utf-8"),
+    "/gestion.js": ("gestion.js", "text/javascript; charset=utf-8"),
     "/vendor/katex/katex.min.js": ("vendor/katex/katex.min.js", "text/javascript; charset=utf-8"),
     "/vendor/katex/katex.min.css": ("vendor/katex/katex.min.css", "text/css; charset=utf-8"),
 }
@@ -52,6 +68,10 @@ TAILLE_MAX = 200_000  # octets : de quoi coller une offre entière, pas un livre
 BATTEMENT = 15  # secondes de silence avant d'envoyer un signe de vie sur une réponse en cours
 REPOS = 45 * 60  # secondes sans message avant de compacter une grosse session
 CACHE = 55 * 60  # au-delà, la session n'est plus dans le cache de Claude : la compacter ne rapporte plus rien
+
+
+def message_limite():
+    return f"Tu as atteint ta limite de ce mois-ci. Le tuteur revient le {reprise()} ; d'ici là, tu peux tout relire."
 
 
 class Tour:
@@ -88,8 +108,10 @@ class Tour:
 
 class Application:
     def __init__(self, donnees, repondre=tuteur.repondre, transcrire=None, compacter=tuteur.compacter,
-                 repos=REPOS, seuil=tuteur.COMPACTAGE_AU_REPOS):
+                 repos=REPOS, seuil=tuteur.COMPACTAGE_AU_REPOS, identite=None):
         self.depot = Depot(donnees)
+        self.personnes = Personnes(donnees)
+        self.identite = identite or identites.Seule()
         self.repondre = repondre
         self.transcrire = transcrire  # None : pas de dictée sur cette installation
         self.compacter = compacter
@@ -99,11 +121,50 @@ class Application:
         self.minuteurs = {}  # parcours → le minuteur qui le compactera s'il reste au repos
         self.compactages = {}  # parcours en train d'être compacté → l'événement qui dit quand c'est fini
         self.verrou = threading.Lock()
+        # Les parcours d'avant les comptes : ils reviendront au propriétaire, à sa première visite.
+        self.sans_personne = [i for i, a_qui in self.depot.proprietaires().items() if a_qui is None]
         # Au démarrage, les parcours quittés depuis peu retrouvent leur minuteur.
         for p in self.depot.lister():
             ecoule = time.time() - (self.depot.meta(p["id"]).get("dernier_tour") or 0)
             if ecoule < CACHE:
                 self._attendre_le_repos(p["id"], max(self.repos - ecoule, 0))
+
+    def personne(self, cookie):
+        """La personne à qui appartient une requête, d'après son en-tête `Cookie` ; None s'il n'y a personne."""
+        qui = self.identite.qui(cookie)
+        if not qui:
+            return None
+        personne = self.personnes.venir(qui["email"], qui["proprietaire"])
+        if personne["proprietaire"] and self.sans_personne:
+            with self.verrou:
+                a_rattacher, self.sans_personne = self.sans_personne, []
+            for identifiant in a_rattacher:
+                self.depot.noter(identifiant, personne=personne["id"])
+        return personne
+
+    def gestion(self):
+        """Ce que voit le propriétaire : chaque personne, ce qu'elle a consommé ce mois-ci et sa limite."""
+        parcours = list(self.depot.proprietaires().values())
+        personnes = [
+            {
+                "id": p["id"],
+                "email": p["email"],
+                "proprietaire": p.get("proprietaire") is True,
+                "arrivee_le": p.get("arrivee_le", ""),
+                "parcours": parcours.count(p["id"]),
+                "consomme": round(self.personnes.consomme(p["id"]), 2),
+                "bloquee": self.personnes.bloquee(p),
+                "limite": p.get("limite"),
+            }
+            for p in self.personnes.toutes()
+        ]
+        return {
+            "mois": mois_courant(),
+            "reprise": reprise(),
+            "limite": self.personnes.limite_par_defaut(),
+            "personnes": sorted(personnes, key=lambda p: (not p["proprietaire"], p["arrivee_le"])),
+            "portail": self.identite.portail(),
+        }
 
     def en_cours(self, identifiant):
         with self.verrou:
@@ -137,6 +198,9 @@ class Application:
                     continue
                 if e["type"] == "contexte":
                     self.depot.noter(identifiant, contexte=e["jetons"])
+                    continue
+                if e["type"] == "cout":
+                    self.personnes.compter(meta.get("personne"), "tuteur", e["dollars"], identifiant)
                     continue
                 if e["type"] == "message":
                     self.depot.ajouter_message(identifiant, {"role": "tuteur", "texte": e["texte"]})
@@ -179,9 +243,10 @@ class Application:
         try:
             meta = self.depot.meta(identifiant)
             if (meta.get("contexte") or 0) > self.seuil:
-                jetons = self.compacter(self.depot.dossier(identifiant), meta)
+                jetons, dollars = self.compacter(self.depot.dossier(identifiant), meta)
                 if jetons is not None:
                     self.depot.noter(identifiant, contexte=jetons)
+                self.personnes.compter(meta.get("personne"), "compactage", dollars, identifiant)
                 sys.stderr.write(f"compactage au repos de {identifiant} : {meta.get('contexte')} -> {jetons} jetons\n")
         except Exception as e:  # un compactage raté ne doit rien bloquer : la session reste telle quelle
             sys.stderr.write(f"compactage au repos de {identifiant} : {e!r}\n")
@@ -225,11 +290,43 @@ class Requete(BaseHTTPRequestHandler):
     def segments(self):
         return [s for s in self.path.split("?", 1)[0].split("/") if s]
 
+    def qui(self):
+        """La personne connectée. S'il n'y en a pas, la requête est refusée et on rend None."""
+        try:
+            personne = self.application.personne(self.headers.get("Cookie", ""))
+        except identites.Injoignable as e:
+            sys.stderr.write(f"portier ne répond pas : {e}\n")
+            self.erreur(503, "Impossible de savoir qui est connecté pour le moment. Réessaie dans un instant.")
+            return None
+        if personne is None:
+            # Jamais de personne par défaut : sans identité, on n'entre pas (une appli à comptes
+            # réglée par erreur sur « ouverte à tous » chez portier arrive ici).
+            self.erreur(401, "Tu n'es pas connecté. Recharge la page pour te connecter.")
+        return personne
+
+    def moi(self, personne):
+        app = self.application
+        bloquee = app.personnes.bloquee(personne)
+        return {
+            "email": personne["email"],
+            "proprietaire": personne["proprietaire"],
+            "bloquee": bloquee,
+            "message": message_limite() if bloquee else None,
+            "deconnexion": app.identite.deconnexion,
+            "dictee": app.transcrire is not None,
+        }
+
     def do_GET(self):
         chemin = self.path.split("?", 1)[0]
         app = self.application
         try:
             police = POLICE.fullmatch(chemin)
+            if chemin.startswith("/gestion"):
+                moi = self.qui()
+                if not moi:
+                    return
+                if not moi["proprietaire"]:
+                    return self.erreur(404, "Introuvable.")
             if chemin in FICHIERS or police:
                 nom, genre = FICHIERS[chemin] if chemin in FICHIERS else (f"vendor/katex/fonts/{police[1]}", "font/woff2")
                 try:
@@ -245,9 +342,19 @@ class Requete(BaseHTTPRequestHandler):
                 self.wfile.write(corps)
                 return
             s = self.segments()
+            if s[:1] != ["api"]:
+                return self.erreur(404, "Introuvable.")
+            moi = self.qui()
+            if not moi:
+                return
+            if s == ["api", "moi"]:
+                return self.json(200, self.moi(moi))
+            if s == ["api", "gestion"] and moi["proprietaire"]:
+                return self.json(200, app.gestion())
             if s == ["api", "parcours"]:
-                return self.json(200, {"parcours": app.depot.lister(), "dictee": app.transcrire is not None})
+                return self.json(200, {"parcours": app.depot.lister(moi["id"])})
             if len(s) == 3 and s[:2] == ["api", "parcours"]:
+                app.depot.dossier(s[2], moi["id"])
                 return self.json(
                     200,
                     {
@@ -265,13 +372,23 @@ class Requete(BaseHTTPRequestHandler):
         app = self.application
         s = self.segments()
         try:
+            moi = self.qui()
+            if not moi:
+                return
+            if s[:2] == ["api", "gestion"] and moi["proprietaire"]:
+                return self.gerer(s[2:])
             if s == ["api", "parcours"]:
                 corps = self.corps_json()
                 identifiant = app.depot.creer(
-                    str(corps.get("nom", "")), str(corps.get("objectif", "")), str(corps.get("depart", ""))
+                    str(corps.get("nom", "")), str(corps.get("objectif", "")), str(corps.get("depart", "")), moi["id"]
                 )
                 return self.json(201, app.depot.resume(identifiant))
-            if len(s) == 4 and s[:2] == ["api", "parcours"] and s[3] == "messages":
+            if len(s) == 4 and s[:2] == ["api", "parcours"] and s[3] in ("messages", "transcription"):
+                app.depot.dossier(s[2], moi["id"])
+                if app.personnes.bloquee(moi):
+                    return self.erreur(429, message_limite())
+                if s[3] == "transcription":
+                    return self.dicter(s[2], moi)
                 texte = str(self.corps_json().get("texte", "")).strip()
                 if not texte:
                     return self.erreur(400, "Le message est vide.")
@@ -279,15 +396,28 @@ class Requete(BaseHTTPRequestHandler):
                 if tour is None:
                     return self.erreur(409, "Le tuteur est déjà en train de répondre.")
                 return self.diffuser(tour)
-            if len(s) == 4 and s[:2] == ["api", "parcours"] and s[3] == "transcription":
-                return self.dicter(s[2])
             self.erreur(404, "Introuvable.")
         except Introuvable:
             self.erreur(404, "Ce parcours n'existe pas.")
         except ValueError as e:
             self.erreur(400, str(e))
 
-    def dicter(self, identifiant):
+    def gerer(self, s):
+        """Les réglages du propriétaire : la limite par défaut, ou celle d'une personne."""
+        personnes = self.application.personnes
+        dollars = self.corps_json().get("dollars")
+        if s == ["limite"]:
+            personnes.regler_limite_par_defaut(dollars)
+        elif len(s) == 3 and s[0] == "personnes" and s[2] == "limite":
+            try:
+                personnes.regler_limite(s[1], dollars)
+            except KeyError:
+                return self.erreur(404, "Cette personne n'existe pas.")
+        else:
+            return self.erreur(404, "Introuvable.")
+        self.json(200, self.application.gestion())
+
+    def dicter(self, identifiant, moi):
         """Transcrit l'enregistrement reçu. Les titres des nœuds du parcours servent de vocabulaire attendu."""
         app = self.application
         if app.transcrire is None:
@@ -304,9 +434,11 @@ class Requete(BaseHTTPRequestHandler):
         if not audio:
             return self.erreur(400, "L'enregistrement est vide.")
         try:
-            return self.json(200, {"texte": app.transcrire(audio, genre, titres)})
+            texte, dollars = app.transcrire(audio, genre, titres)
         except transcription.Echec as e:
             return self.erreur(502, str(e))
+        app.personnes.compter(moi["id"], "dictee", dollars, identifiant)
+        return self.json(200, {"texte": texte})
 
     def diffuser(self, tour):
         self.send_response(200)
@@ -339,10 +471,15 @@ def main():
     ecoute = os.environ.get("APPRENDRE_ECOUTE", "127.0.0.1")
     port = int(os.environ.get("APPRENDRE_PORT", "8420"))
     dictee = transcription.transcrire if transcription.configuree() else None
-    serveur = servir(donnees, ecoute, port, transcrire=dictee)
+    portier, hote = os.environ.get("APPRENDRE_PORTIER"), os.environ.get("APPRENDRE_HOTE")
+    if portier and not hote:
+        sys.exit("APPRENDRE_PORTIER est réglé : il faut aussi APPRENDRE_HOTE, le nom d'hôte de l'appli.")
+    identite = identites.Portier(portier, hote) if portier else identites.Seule()
+    serveur = servir(donnees, ecoute, port, transcrire=dictee, identite=identite)
     print(
         f"learnAnything écoute sur http://{ecoute}:{port} (données : {os.path.abspath(donnees)} ; "
-        f"dictée : {'oui' if dictee else 'non, pas de clé Gemini'})",
+        f"dictée : {'oui' if dictee else 'non, pas de clé Gemini'} ; "
+        f"comptes : {f'portier, pour {hote}' if portier else 'non, une seule personne (pas de portier)'})",
         flush=True,
     )
     try:

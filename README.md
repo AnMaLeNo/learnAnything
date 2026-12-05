@@ -9,10 +9,13 @@ Quand on peine à apprendre quelque chose, c'est presque toujours qu'une explica
 On crée un **parcours** : un objectif (une offre de stage entière, par exemple) et un point de départ (« les additions et les multiplications »). Un tuteur choisit alors la prochaine notion, l'explique, pose une petite question, et quand elle est comprise l'enregistre comme un **nœud** : un titre et l'explication donnée. Les nœuds se relisent d'un clic, depuis leur liste ou depuis leur nom dans la discussion.
 
 ```
-front/            la page : discussion, nœuds, formulaire d'un nouveau parcours, micro
+front/            la page : discussion, nœuds, formulaire d'un nouveau parcours, micro ;
+                  et la page de gestion du propriétaire (gestion.html)
 back/
   serveur.py      le serveur HTTP : sert le front, tient les parcours, diffuse les réponses
-  parcours.py     les parcours sur le disque
+  identite.py     qui est là : demandé à portier, qui garde la porte
+  personnes.py    les personnes, ce qu'elles dépensent, leur limite par mois
+  parcours.py     les parcours sur le disque, chacun à une personne
   tuteur.py       lance le tuteur pour chaque message
   transcription.py   la dictée : fait transcrire un enregistrement par Gemini
 tuteur/           ce qu'on injecte au tuteur, et rien d'autre
@@ -34,6 +37,22 @@ Les règles, l'objectif et le point de départ ne sont jamais résumés : c'est 
 
 Rien à installer : le back n'emploie que la bibliothèque standard de Python (3.10 ou plus), le front est du JavaScript sans outil de build. Il faut Claude Code, connecté.
 
+### Les comptes
+
+L'appli n'a ni connexion ni mot de passe à elle. En production, elle est derrière [portier](https://github.com/AnMaLeNo/portier), qui fait la connexion Google, sait qui a le droit d'entrer et crée les invitations. Le back lui demande seulement, pour chaque requête, à qui elle appartient : il lui montre le cookie reçu (`POST /session` de son API locale, sur un socket Unix) plutôt que de croire l'en-tête `X-Portier-Email`, qu'un programme de la machine pourrait inventer. Une requête sans identité est refusée : l'appli doit rester « protégée » chez portier.
+
+À sa première visite, une adresse reçoit un identifiant (`personnes.json`) : ses parcours sont à elle, et elle seule les voit. Les parcours créés avant les comptes reviennent au propriétaire de portier, à sa première visite. Le menu du compte, en haut à droite, donne l'adresse connectée et la déconnexion.
+
+Sans portier (`APPRENDRE_PORTIER` absent), le serveur est à une seule personne, qui en est la propriétaire : c'est le cas en local.
+
+### La limite par mois
+
+Ce que chacun consomme se compte en dollars, au prix de l'API : Claude Code donne, à la fin de chaque réponse du tuteur, ce que la session a coûté depuis son début, et le back en retient la part du tour (`cout.json` du parcours garde le total déjà vu). S'y ajoutent les résumés de la session et la dictée (les jetons lus par Gemini, à 2 $ le million). Avec un abonnement Claude, ce n'est pas une facture : c'est la mesure de ce que chacun prend sur le compte commun. Tout est écrit dans `consommation.jsonl`, une ligne par dépense.
+
+Chaque personne a une limite par mois, remise à zéro le 1er (5 $ tant que rien n'est réglé). Quand elle l'atteint, elle relit tout mais ne peut plus écrire au tuteur ni dicter ; la réponse en cours va au bout. Le propriétaire n'a pas de limite.
+
+La page `/gestion`, réservée au propriétaire, montre les personnes déjà venues, ce qu'elles ont dépensé dans le mois, et règle la limite de tout le monde ou celle de quelqu'un. Inviter ou retirer quelqu'un se fait chez portier.
+
 ### La dictée
 
 Pour parler au lieu de taper : le bouton micro enregistre la voix dans le navigateur (un clic pour commencer, un clic pour finir), le back envoie l'enregistrement à Gemini (`gemini-3.5-transcribe`, le modèle de Google fait pour la transcription), et le texte se pose dans la zone de saisie, où on le relit avant de l'envoyer. Les titres des nœuds du parcours sont donnés au modèle comme vocabulaire attendu. Claude ne reçoit pas d'audio : le tuteur ne voit que le texte, comme s'il avait été tapé.
@@ -47,17 +66,17 @@ python3 back/serveur.py          # http://127.0.0.1:8420, données dans ./donnee
 python3 -m unittest discover tests
 ```
 
-Réglages, par l'environnement : `APPRENDRE_DONNEES`, `APPRENDRE_ECOUTE`, `APPRENDRE_PORT`, `APPRENDRE_CLAUDE` (le binaire de Claude Code), `APPRENDRE_MODELE` (défaut `opus`), `APPRENDRE_EFFORT`. Pour la dictée : `APPRENDRE_GEMINI_CLE`, et au besoin `APPRENDRE_TRANSCRIPTION_MODELE`, `APPRENDRE_TRANSCRIPTION_LANGUE` (défaut `fr-FR`), `APPRENDRE_TRANSCRIPTION_MODE` (`smart`, sans les hésitations, ou `verbatim`).
-
-Le serveur ne gère pas de comptes : il est fait pour une personne, derrière un proxy qui garde la porte.
+Réglages, par l'environnement : `APPRENDRE_DONNEES`, `APPRENDRE_ECOUTE`, `APPRENDRE_PORT`, `APPRENDRE_CLAUDE` (le binaire de Claude Code), `APPRENDRE_MODELE` (défaut `opus`), `APPRENDRE_EFFORT`. Pour les comptes : `APPRENDRE_PORTIER` (le socket de l'API locale de portier) et `APPRENDRE_HOTE` (le nom d'hôte de l'appli, tel que portier la connaît). Pour la dictée : `APPRENDRE_GEMINI_CLE`, et au besoin `APPRENDRE_TRANSCRIPTION_MODELE`, `APPRENDRE_TRANSCRIPTION_LANGUE` (défaut `fr-FR`), `APPRENDRE_TRANSCRIPTION_MODE` (`smart`, sans les hésitations, ou `verbatim`), `APPRENDRE_TRANSCRIPTION_PRIX` (dollars par million de jetons, défaut 2).
 
 ## Les données
 
-Sous `<données>/parcours/<id>/` : `parcours.json` (nom, objectif, départ, session du tuteur, sa taille en jetons, heure du dernier tour), `noeuds.json` (les nœuds), `messages.jsonl` (la discussion affichée), `consignes.md` (le prompt du tuteur, réécrit à chaque message). L'historique que Claude Code garde de la session est dans `~/.claude/projects/` ; s'il disparaît, le tuteur ouvre une session neuve et retrouve ce qui a été appris dans les nœuds.
+Sous `<données>/` : `personnes.json` (la limite par défaut ; pour chaque personne son adresse, sa date d'arrivée, sa limite si elle en a une à elle) et `consommation.jsonl` (les dépenses).
+
+Sous `<données>/parcours/<id>/` : `parcours.json` (nom, objectif, départ, la personne à qui il est, session du tuteur, sa taille en jetons, heure du dernier tour), `noeuds.json` (les nœuds), `messages.jsonl` (la discussion affichée), `consignes.md` (le prompt du tuteur, réécrit à chaque message), `cout.json` (ce que la session a déjà coûté). L'historique que Claude Code garde de la session est dans `~/.claude/projects/` ; s'il disparaît, le tuteur ouvre une session neuve et retrouve ce qui a été appris dans les nœuds.
 
 ## Production
 
-Sur l'agent-pc, à `https://learn.antoine42.com` : joignable depuis internet par le tunnel Cloudflare de la machine, derrière Traefik et portier (connexion Google, réservée à qui portier laisse entrer).
+Sur l'agent-pc, à `https://learn.antoine42.com` : joignable depuis internet par le tunnel Cloudflare de la machine, derrière Traefik et portier (connexion Google, réservée à qui portier laisse entrer). Le back lit l'identité par le socket de portier, qui doit lui être lisible (même compte, ou même groupe).
 
 Installer :
 
