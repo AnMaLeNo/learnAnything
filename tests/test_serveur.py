@@ -3,6 +3,7 @@
 import http.server
 import json
 import os
+import re
 import socketserver
 import sys
 import tempfile
@@ -114,6 +115,13 @@ class ServeurTest(unittest.TestCase):
                               ("/vendor/katex/fonts/KaTeX_Main-Regular.woff2", "font/woff2")):
             code, recu, _ = self.appel(chemin)
             self.assertEqual((code, recu), (200, genre), chemin)
+        # Les pages appellent leurs scripts par une adresse qui change avec leur contenu : pas de vieux script en mémoire.
+        for page, scripts in (("/", ("app.js", "style.css")), ("/gestion", ("gestion.js", "style.css"))):
+            corps = self.appel(page, qui="antoine")[2]
+            for nom in scripts:
+                adresse = re.search(rf'"({nom}\?v=[0-9a-f]{{12}})"', corps)
+                self.assertIsNotNone(adresse, (page, nom))
+                self.assertEqual(self.appel("/" + adresse[1], qui="antoine")[0], 200)
         for chemin in ("/../back/serveur.py", "/vendor/katex/fonts/../../../app.js", "/vendor/katex/fonts/absent.woff2", "/api/parcours/../x"):
             self.assertEqual(self.appel(chemin)[0], 404, chemin)
 

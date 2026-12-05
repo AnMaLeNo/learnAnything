@@ -39,6 +39,7 @@ refusée.
 Aucune dépendance hors de la bibliothèque standard.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -64,6 +65,10 @@ FICHIERS = {
     "/vendor/katex/katex.min.js": ("vendor/katex/katex.min.js", "text/javascript; charset=utf-8"),
     "/vendor/katex/katex.min.css": ("vendor/katex/katex.min.css", "text/css; charset=utf-8"),
 }
+# Les fichiers du front qui changent d'une version à l'autre : chaque page les appelle par une adresse
+# qui porte l'empreinte de leur contenu. Sans cela, un navigateur garde l'ancien script en mémoire
+# et le fait tourner avec la nouvelle page et le nouveau back.
+VERSIONNES = ("app.js", "gestion.js", "style.css")
 POLICE = re.compile(r"/vendor/katex/fonts/([A-Za-z0-9_-]+\.woff2)")
 TAILLE_MAX = 200_000  # octets : de quoi coller une offre entière, pas un livre
 BATTEMENT = 15  # secondes de silence avant d'envoyer un signe de vie sur une réponse en cours
@@ -78,6 +83,15 @@ def message_limite():
 
 def message_dictee():
     return f"Tu as utilisé tes minutes de dictée de ce mois-ci. Le micro revient le {reprise()} ; d'ici là, tu peux écrire."
+
+
+def dater(page):
+    """Dans une page du front, ajoute à l'adresse de chaque script et feuille de style l'empreinte de son contenu."""
+    for nom in VERSIONNES:
+        with open(os.path.join(FRONT, nom), "rb") as f:
+            empreinte = hashlib.sha256(f.read()).hexdigest()[:12]
+        page = page.replace(f'"{nom}"'.encode(), f'"{nom}?v={empreinte}"'.encode())
+    return page
 
 
 class Tour:
@@ -344,7 +358,7 @@ class Requete(BaseHTTPRequestHandler):
                 nom, genre = FICHIERS[chemin] if chemin in FICHIERS else (f"vendor/katex/fonts/{police[1]}", "font/woff2")
                 try:
                     with open(os.path.join(FRONT, nom), "rb") as f:
-                        corps = f.read()
+                        corps = dater(f.read()) if nom.endswith(".html") else f.read()
                 except FileNotFoundError:
                     return self.erreur(404, "Introuvable.")
                 self.send_response(200)
