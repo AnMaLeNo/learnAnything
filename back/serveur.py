@@ -11,10 +11,11 @@
     POST /api/parcours/<id>/transcription   un enregistrement de la voix (Content-Type: audio/…) : rend {"texte": …}
 
 Pour le propriétaire seulement (les autres reçoivent un 404) :
-    GET  /gestion                        la page de gestion : qui se sert de l'appli, combien, avec quelle limite
+    GET  /gestion                        la page de gestion : qui se sert de l'appli, combien, avec quelles limites
     GET  /api/gestion                    les mêmes données
-    POST /api/gestion/limite             {"dollars": x} : la limite par mois de tout le monde, par défaut
-    POST /api/gestion/personnes/<id>/limite   {"dollars": x ou null} : une limite propre à quelqu'un
+    POST /api/gestion/limites            {"dollars": x, "minutes": y} : les limites par mois de tout le monde
+                                         (dollars de tuteur, minutes de dictée) ; l'une, l'autre ou les deux
+    POST /api/gestion/personnes/<id>/limites   pareil pour quelqu'un ; null : la limite de tout le monde
 
 Réglages, par l'environnement :
     APPRENDRE_DONNEES   dossier des données (défaut : ./donnees)
@@ -30,8 +31,8 @@ tuteur est grosse, le back la fait compacter (voir tuteur.py) : elle est encore
 dans le cache de Claude, qui se perd au bout d'une heure, et la reprise coûtera
 ainsi bien moins cher.
 
-Chaque personne a ses parcours, et une limite de dépense par mois (voir
-personnes.py). Le serveur n'a pas de connexion à lui : il demande à portier, qui
+Chaque personne a ses parcours, et deux limites par mois : des dollars de tuteur
+et des minutes de dictée (voir personnes.py). Le serveur n'a pas de connexion à lui : il demande à portier, qui
 garde la porte, à qui appartient chaque requête. Une requête sans identité est
 refusée.
 
@@ -51,7 +52,7 @@ import identite as identites  # noqa: E402
 import transcription  # noqa: E402
 import tuteur  # noqa: E402
 from parcours import Depot, Introuvable  # noqa: E402
-from personnes import Personnes, mois_courant, reprise  # noqa: E402
+from personnes import Personnes, limite_valide, mois_courant, reprise  # noqa: E402
 
 FRONT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "front")
 FICHIERS = {
@@ -67,11 +68,16 @@ POLICE = re.compile(r"/vendor/katex/fonts/([A-Za-z0-9_-]+\.woff2)")
 TAILLE_MAX = 200_000  # octets : de quoi coller une offre entière, pas un livre
 BATTEMENT = 15  # secondes de silence avant d'envoyer un signe de vie sur une réponse en cours
 REPOS = 45 * 60  # secondes sans message avant de compacter une grosse session
+DICTEE_MAX = 10 * 60  # secondes : le front coupe le micro au bout de ce temps (voir app.js)
 CACHE = 55 * 60  # au-delà, la session n'est plus dans le cache de Claude : la compacter ne rapporte plus rien
 
 
 def message_limite():
     return f"Tu as atteint ta limite de ce mois-ci. Le tuteur revient le {reprise()} ; d'ici là, tu peux tout relire."
+
+
+def message_dictee():
+    return f"Tu as utilisé tes minutes de dictée de ce mois-ci. Le micro revient le {reprise()} ; d'ici là, tu peux écrire."
 
 
 class Tour:
@@ -152,16 +158,20 @@ class Application:
                 "proprietaire": p.get("proprietaire") is True,
                 "arrivee_le": p.get("arrivee_le", ""),
                 "parcours": parcours.count(p["id"]),
-                "consomme": round(self.personnes.consomme(p["id"]), 2),
+                "dollars": round(self.personnes.dollars(p["id"]), 2),
                 "bloquee": self.personnes.bloquee(p),
                 "limite": p.get("limite"),
+                "minutes": round(self.personnes.minutes(p["id"]), 1),
+                "sans_dictee": self.personnes.sans_dictee(p),
+                "limite_dictee": p.get("limite_dictee"),
             }
             for p in self.personnes.toutes()
         ]
         return {
             "mois": mois_courant(),
             "reprise": reprise(),
-            "limite": self.personnes.limite_par_defaut(),
+            "limite": self.personnes.defaut("limite"),
+            "limite_dictee": self.personnes.defaut("limite_dictee"),
             "personnes": sorted(personnes, key=lambda p: (not p["proprietaire"], p["arrivee_le"])),
             "portail": self.identite.portail(),
         }
@@ -200,7 +210,7 @@ class Application:
                     self.depot.noter(identifiant, contexte=e["jetons"])
                     continue
                 if e["type"] == "cout":
-                    self.personnes.compter(meta.get("personne"), "tuteur", e["dollars"], identifiant)
+                    self.personnes.compter(meta.get("personne"), "tuteur", identifiant, dollars=e["dollars"])
                     continue
                 if e["type"] == "message":
                     self.depot.ajouter_message(identifiant, {"role": "tuteur", "texte": e["texte"]})
@@ -246,7 +256,7 @@ class Application:
                 jetons, dollars = self.compacter(self.depot.dossier(identifiant), meta)
                 if jetons is not None:
                     self.depot.noter(identifiant, contexte=jetons)
-                self.personnes.compter(meta.get("personne"), "compactage", dollars, identifiant)
+                self.personnes.compter(meta.get("personne"), "compactage", identifiant, dollars=dollars)
                 sys.stderr.write(f"compactage au repos de {identifiant} : {meta.get('contexte')} -> {jetons} jetons\n")
         except Exception as e:  # un compactage raté ne doit rien bloquer : la session reste telle quelle
             sys.stderr.write(f"compactage au repos de {identifiant} : {e!r}\n")
@@ -307,13 +317,16 @@ class Requete(BaseHTTPRequestHandler):
     def moi(self, personne):
         app = self.application
         bloquee = app.personnes.bloquee(personne)
+        sans_dictee = app.transcrire is not None and app.personnes.sans_dictee(personne)
         return {
             "email": personne["email"],
             "proprietaire": personne["proprietaire"],
             "bloquee": bloquee,
             "message": message_limite() if bloquee else None,
             "deconnexion": app.identite.deconnexion,
-            "dictee": app.transcrire is not None,
+            # Le micro : il faut que la dictée soit réglée sur ce serveur, et qu'il reste des minutes ce mois-ci.
+            "dictee": app.transcrire is not None and not sans_dictee,
+            "message_dictee": message_dictee() if sans_dictee else None,
         }
 
     def do_GET(self):
@@ -388,6 +401,8 @@ class Requete(BaseHTTPRequestHandler):
                 if app.personnes.bloquee(moi):
                     return self.erreur(429, message_limite())
                 if s[3] == "transcription":
+                    if app.personnes.sans_dictee(moi):
+                        return self.erreur(429, message_dictee())
                     return self.dicter(s[2], moi)
                 texte = str(self.corps_json().get("texte", "")).strip()
                 if not texte:
@@ -403,14 +418,23 @@ class Requete(BaseHTTPRequestHandler):
             self.erreur(400, str(e))
 
     def gerer(self, s):
-        """Les réglages du propriétaire : la limite par défaut, ou celle d'une personne."""
+        """Les réglages du propriétaire : les limites de tout le monde, ou celles d'une personne."""
         personnes = self.application.personnes
-        dollars = self.corps_json().get("dollars")
-        if s == ["limite"]:
-            personnes.regler_limite_par_defaut(dollars)
-        elif len(s) == 3 and s[0] == "personnes" and s[2] == "limite":
+        corps = self.corps_json()
+        # Ce que le front appelle « dollars » et « minutes » : la limite de tuteur et celle de dictée.
+        limites = [(champ, corps[nom]) for nom, champ in (("dollars", "limite"), ("minutes", "limite_dictee")) if nom in corps]
+        if not limites:
+            raise ValueError("Il faut « dollars », « minutes », ou les deux.")
+        for champ, valeur in limites:  # tout est vérifié avant de rien régler
+            if valeur is not None or s == ["limites"]:
+                limite_valide(champ, valeur)
+        if s == ["limites"]:
+            for champ, valeur in limites:
+                personnes.regler_defaut(champ, valeur)
+        elif len(s) == 3 and s[0] == "personnes" and s[2] == "limites":
             try:
-                personnes.regler_limite(s[1], dollars)
+                for champ, valeur in limites:
+                    personnes.regler(s[1], champ, valeur)
             except KeyError:
                 return self.erreur(404, "Cette personne n'existe pas.")
         else:
@@ -434,10 +458,17 @@ class Requete(BaseHTTPRequestHandler):
         if not audio:
             return self.erreur(400, "L'enregistrement est vide.")
         try:
-            texte, dollars = app.transcrire(audio, genre, titres)
+            texte, secondes = app.transcrire(audio, genre, titres)
         except transcription.Echec as e:
             return self.erreur(502, str(e))
-        app.personnes.compter(moi["id"], "dictee", dollars, identifiant)
+        if secondes is None:
+            # Gemini n'a pas dit ce qu'il a écouté : à défaut, la durée mesurée par le navigateur.
+            try:
+                secondes = min(max(float(self.headers.get("X-Duree", "")), 0.0), DICTEE_MAX)
+            except ValueError:
+                secondes = 0.0
+            sys.stderr.write(f"dictée : durée non donnée par Gemini, {secondes:.0f} s d'après le navigateur\n")
+        app.personnes.compter(moi["id"], "dictee", identifiant, secondes=secondes)
         return self.json(200, {"texte": texte})
 
     def diffuser(self, tour):

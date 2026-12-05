@@ -10,8 +10,6 @@ Réglages, par l'environnement :
     APPRENDRE_TRANSCRIPTION_LANGUE   défaut : fr-FR ; vide pour laisser le modèle détecter la langue
     APPRENDRE_TRANSCRIPTION_MODE     smart (défaut : sans les « euh » ni les faux départs, ponctué)
                                      ou verbatim (mot pour mot)
-    APPRENDRE_TRANSCRIPTION_PRIX     dollars par million de jetons lus par le modèle (défaut : 2,
-                                     le tarif de gemini-3.5-transcribe), pour compter ce que coûte la dictée
 """
 
 import base64
@@ -24,6 +22,9 @@ ADRESSE = "https://generativelanguage.googleapis.com/v1beta/interactions"
 TAILLE_MAX = 12_000_000  # octets d'audio : une demi-heure de parole et plus, sous les 20 Mo d'une requête
 DELAI = 90  # secondes
 VOCABULAIRE_MAX = 100  # au-delà, d'après la documentation, le vocabulaire aide moins
+# Ce que Gemini compte pour une seconde de voix : son tarif dit 2 $ le million de jetons audio,
+# « soit 0,003 $ la minute », donc 1 500 jetons la minute.
+JETONS_PAR_SECONDE = 25
 
 # Ce qu'un navigateur enregistre, et le nom sous lequel Gemini le connaît.
 GENRES = {
@@ -76,17 +77,20 @@ def texte_de(reponse):
     return " ".join(m.strip() for m in morceaux if m.strip())
 
 
-def cout_de(reponse):
-    """Ce que la transcription a coûté, en dollars, d'après les jetons que l'API dit avoir lus."""
-    usage = reponse.get("usage") or {}
-    jetons = usage.get("total_tokens") or usage.get("total_input_tokens") or 0
-    if isinstance(jetons, bool) or not isinstance(jetons, (int, float)):
-        return 0.0
-    return jetons * float(os.environ.get("APPRENDRE_TRANSCRIPTION_PRIX", "2")) / 1_000_000
+def duree_de(reponse):
+    """La durée de l'enregistrement, en secondes, d'après les jetons audio que l'API dit avoir lus.
+
+    None si la réponse ne les donne pas.
+    """
+    for lu in (reponse.get("usage") or {}).get("input_tokens_by_modality") or []:
+        jetons = lu.get("tokens") if isinstance(lu, dict) and lu.get("modality") == "audio" else None
+        if isinstance(jetons, (int, float)) and not isinstance(jetons, bool):
+            return jetons / JETONS_PAR_SECONDE
+    return None
 
 
 def transcrire(audio, genre, vocabulaire=()):
-    """Rend le texte dit dans l'enregistrement, et ce que la transcription a coûté, en dollars.
+    """Rend le texte dit dans l'enregistrement, et sa durée en secondes (None si Gemini ne la donne pas).
 
     `vocabulaire` : des termes attendus (les titres des nœuds).
     """
@@ -108,4 +112,4 @@ def transcrire(audio, genre, vocabulaire=()):
         raise Echec(f"Gemini ne répond pas : {e}") from None
     if reponse.get("status") not in (None, "completed"):
         raise Echec(f"La transcription n'a pas abouti ({reponse.get('status')}).")
-    return texte_de(reponse), cout_de(reponse)
+    return texte_de(reponse), duree_de(reponse)

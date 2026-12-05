@@ -14,7 +14,7 @@ front/            la page : discussion, nœuds, formulaire d'un nouveau parcours
 back/
   serveur.py      le serveur HTTP : sert le front, tient les parcours, diffuse les réponses
   identite.py     qui est là : demandé à portier, qui garde la porte
-  personnes.py    les personnes, ce qu'elles dépensent, leur limite par mois
+  personnes.py    les personnes, ce qu'elles consomment, leurs limites par mois
   parcours.py     les parcours sur le disque, chacun à une personne
   tuteur.py       lance le tuteur pour chaque message
   transcription.py   la dictée : fait transcrire un enregistrement par Gemini
@@ -45,13 +45,16 @@ L'appli n'a ni connexion ni mot de passe à elle. En production, elle est derri�
 
 Sans portier (`APPRENDRE_PORTIER` absent), le serveur est à une seule personne, qui en est la propriétaire : c'est le cas en local.
 
-### La limite par mois
+### Les limites par mois
 
-Ce que chacun consomme se compte en dollars, au prix de l'API : Claude Code donne, à la fin de chaque réponse du tuteur, ce que la session a coûté depuis son début, et le back en retient la part du tour (`cout.json` du parcours garde le total déjà vu). S'y ajoutent les résumés de la session et la dictée (les jetons lus par Gemini, à 2 $ le million). Avec un abonnement Claude, ce n'est pas une facture : c'est la mesure de ce que chacun prend sur le compte commun. Tout est écrit dans `consommation.jsonl`, une ligne par dépense.
+Chaque personne a deux limites par mois, remises à zéro le 1er. Le propriétaire n'en a aucune.
 
-Chaque personne a une limite par mois, remise à zéro le 1er (5 $ tant que rien n'est réglé). Quand elle l'atteint, elle relit tout mais ne peut plus écrire au tuteur ni dicter ; la réponse en cours va au bout. Le propriétaire n'a pas de limite.
+- **Le tuteur, en dollars** (5 $ tant que rien n'est réglé), au prix de l'API : Claude Code donne, à la fin de chaque réponse, ce que la session a coûté depuis son début, et le back en retient la part du tour (`cout.json` du parcours garde le total déjà vu). Les résumés de la session comptent aussi. Avec un abonnement Claude, ce n'est pas une facture : c'est la mesure de ce que chacun prend sur le compte commun. À sa limite, la personne relit tout mais ne peut plus écrire au tuteur ; la réponse en cours va au bout.
+- **La dictée, en minutes** (60 tant que rien n'est réglé) : la durée de voix que Gemini dit avoir écoutée (25 jetons audio par seconde, d'après son tarif) ; s'il ne la dit pas, celle que le navigateur a mesurée. À sa limite, la personne n'a plus de micro, mais écrit toujours. Un micro oublié s'arrête tout seul au bout de 10 minutes, et ce qui a été dit est transcrit.
 
-La page `/gestion`, réservée au propriétaire, montre les personnes déjà venues, ce qu'elles ont dépensé dans le mois, et règle la limite de tout le monde ou celle de quelqu'un. Inviter ou retirer quelqu'un se fait chez portier.
+Tout est écrit dans `consommation.jsonl`, une ligne par dépense.
+
+La page `/gestion`, réservée au propriétaire, montre les personnes déjà venues, ce qu'elles ont consommé dans le mois, et règle les deux limites de tout le monde ou celles de quelqu'un. Inviter ou retirer quelqu'un se fait chez portier.
 
 ### La dictée
 
@@ -66,11 +69,11 @@ python3 back/serveur.py          # http://127.0.0.1:8420, données dans ./donnee
 python3 -m unittest discover tests
 ```
 
-Réglages, par l'environnement : `APPRENDRE_DONNEES`, `APPRENDRE_ECOUTE`, `APPRENDRE_PORT`, `APPRENDRE_CLAUDE` (le binaire de Claude Code), `APPRENDRE_MODELE` (défaut `opus`), `APPRENDRE_EFFORT`. Pour les comptes : `APPRENDRE_PORTIER` (le socket de l'API locale de portier) et `APPRENDRE_HOTE` (le nom d'hôte de l'appli, tel que portier la connaît). Pour la dictée : `APPRENDRE_GEMINI_CLE`, et au besoin `APPRENDRE_TRANSCRIPTION_MODELE`, `APPRENDRE_TRANSCRIPTION_LANGUE` (défaut `fr-FR`), `APPRENDRE_TRANSCRIPTION_MODE` (`smart`, sans les hésitations, ou `verbatim`), `APPRENDRE_TRANSCRIPTION_PRIX` (dollars par million de jetons, défaut 2).
+Réglages, par l'environnement : `APPRENDRE_DONNEES`, `APPRENDRE_ECOUTE`, `APPRENDRE_PORT`, `APPRENDRE_CLAUDE` (le binaire de Claude Code), `APPRENDRE_MODELE` (défaut `opus`), `APPRENDRE_EFFORT`. Pour les comptes : `APPRENDRE_PORTIER` (le socket de l'API locale de portier) et `APPRENDRE_HOTE` (le nom d'hôte de l'appli, tel que portier la connaît). Pour la dictée : `APPRENDRE_GEMINI_CLE`, et au besoin `APPRENDRE_TRANSCRIPTION_MODELE`, `APPRENDRE_TRANSCRIPTION_LANGUE` (défaut `fr-FR`), `APPRENDRE_TRANSCRIPTION_MODE` (`smart`, sans les hésitations, ou `verbatim`).
 
 ## Les données
 
-Sous `<données>/` : `personnes.json` (la limite par défaut ; pour chaque personne son adresse, sa date d'arrivée, sa limite si elle en a une à elle) et `consommation.jsonl` (les dépenses).
+Sous `<données>/` : `personnes.json` (les deux limites par défaut ; pour chaque personne son adresse, sa date d'arrivée, ses limites si elle en a à elle) et `consommation.jsonl` (les dépenses : des dollars pour le tuteur, des secondes pour la dictée).
 
 Sous `<données>/parcours/<id>/` : `parcours.json` (nom, objectif, départ, la personne à qui il est, session du tuteur, sa taille en jetons, heure du dernier tour), `noeuds.json` (les nœuds), `messages.jsonl` (la discussion affichée), `consignes.md` (le prompt du tuteur, réécrit à chaque message), `cout.json` (ce que la session a déjà coûté). L'historique que Claude Code garde de la session est dans `~/.claude/projects/` ; s'il disparaît, le tuteur ouvre une session neuve et retrouve ce qui a été appris dans les nœuds.
 

@@ -30,9 +30,23 @@ async function regler(chemin, corps) {
   }
 }
 
+const minutes = (x) => x.toLocaleString("fr-FR", { maximumFractionDigits: 1 }) + " min";
+const nombre = (champ) => (champ.value === "" ? null : Number(champ.value));
+
+// Une case : ce qui a été consommé, et « limite atteinte » quand c'est le cas.
+function consomme(cellule, texte, atteinte) {
+  cellule.textContent = texte;
+  if (!atteinte) return;
+  cellule.append(" ");
+  const marque = cellule.appendChild(document.createElement("span"));
+  marque.className = "atteinte";
+  marque.textContent = "limite atteinte";
+}
+
 function afficher(g) {
   $("reprise").textContent = g.reprise;
   $("defaut-dollars").value = g.limite;
+  $("defaut-minutes").value = g.limite_dictee;
   $("mois").textContent = "· " + new Date(g.mois + "-01").toLocaleDateString("fr-FR", { month: "long", year: "numeric" });
   $("portail").hidden = !g.portail;
   if (g.portail) {
@@ -45,39 +59,42 @@ function afficher(g) {
     const rang = corps.insertRow();
     rang.insertCell().textContent = p.email;
     rang.insertCell().textContent = p.parcours;
-    const depense = rang.insertCell();
-    depense.textContent = dollars(p.consomme);
-    if (p.bloquee) {
-      depense.append(" ");
-      const atteinte = depense.appendChild(document.createElement("span"));
-      atteinte.className = "atteinte";
-      atteinte.textContent = "limite atteinte";
-    }
-    const reglage = rang.insertCell();
+    consomme(rang.insertCell(), dollars(p.dollars), p.bloquee);
     if (p.proprietaire) {
-      reglage.textContent = "Sans limite";
+      rang.insertCell().textContent = "Sans limite";
+      consomme(rang.insertCell(), minutes(p.minutes), false);
+      rang.insertCell().textContent = "Sans limite";
+      rang.insertCell();
       continue;
     }
-    const formulaire = reglage.appendChild(document.createElement("form"));
-    formulaire.className = "ligne";
-    const champ = formulaire.appendChild(document.createElement("input"));
-    Object.assign(champ, { type: "number", min: "0", step: "0.5", inputMode: "decimal", id: `limite-${p.id}` });
-    champ.placeholder = g.limite;
-    champ.value = p.limite ?? "";
-    champ.setAttribute("aria-label", `Limite de ${p.email}, en dollars par mois`);
+    // Les deux champs de la ligne appartiennent au formulaire de sa dernière case.
+    const champ = (cellule, valeur, defaut, pas, nom) => {
+      const c = cellule.appendChild(document.createElement("input"));
+      Object.assign(c, { type: "number", min: "0", step: pas, inputMode: "decimal", id: `${nom}-${p.id}` });
+      c.setAttribute("form", `limites-${p.id}`);
+      c.placeholder = defaut;
+      c.value = valeur ?? "";
+      c.setAttribute("aria-label", `Limite de ${nom} de ${p.email}`);
+      return c;
+    };
+    const enDollars = champ(rang.insertCell(), p.limite, g.limite, "0.5", "tuteur");
+    consomme(rang.insertCell(), minutes(p.minutes), p.sans_dictee);
+    const enMinutes = champ(rang.insertCell(), p.limite_dictee, g.limite_dictee, "1", "dictee");
+    const formulaire = rang.insertCell().appendChild(document.createElement("form"));
+    formulaire.id = `limites-${p.id}`;
     const bouton = formulaire.appendChild(document.createElement("button"));
     bouton.type = "submit";
     bouton.textContent = "OK";
     formulaire.addEventListener("submit", (e) => {
       e.preventDefault();
-      regler(`api/gestion/personnes/${p.id}/limite`, { dollars: champ.value === "" ? null : Number(champ.value) });
+      regler(`api/gestion/personnes/${p.id}/limites`, { dollars: nombre(enDollars), minutes: nombre(enMinutes) });
     });
   }
 }
 
 $("defaut").addEventListener("submit", (e) => {
   e.preventDefault();
-  regler("api/gestion/limite", { dollars: Number($("defaut-dollars").value) });
+  regler("api/gestion/limites", { dollars: nombre($("defaut-dollars")), minutes: nombre($("defaut-minutes")) });
 });
 
 api("api/gestion").then(afficher).catch(panne);

@@ -15,22 +15,31 @@
     <p id="panne" class="alerte" hidden></p>
 
     <section>
-      <h2>Limite par mois</h2>
-      <p class="aide">Ce que chaque personne peut dépenser par mois, en dollars, au prix que ses échanges avec le tuteur coûteraient par l'API. Arrivée à sa limite, elle peut tout relire mais plus écrire au tuteur, jusqu'au <span id="reprise"></span>. Toi, tu n'as pas de limite.</p>
-      <form id="defaut" class="ligne">
-        <label for="defaut-dollars">Pour tout le monde</label>
-        <input id="defaut-dollars" type="number" min="0" step="0.5" inputmode="decimal" required>
-        <span>$ par mois</span>
+      <h2>Limites par mois</h2>
+      <p class="aide">Chaque personne a deux limites, qui repartent de zéro le <span id="reprise"></span>. Toi, tu n'en as aucune.</p>
+      <form id="defaut">
+        <div class="ligne">
+          <label for="defaut-dollars">Tuteur</label>
+          <input id="defaut-dollars" type="number" min="0" step="0.5" inputmode="decimal" required>
+          <span>$ par mois</span>
+        </div>
+        <p class="aide">Au prix que ses échanges avec le tuteur coûteraient par l'API de Claude. Arrivée là, la personne peut tout relire, mais plus écrire au tuteur.</p>
+        <div class="ligne">
+          <label for="defaut-minutes">Dictée</label>
+          <input id="defaut-minutes" type="number" min="0" step="1" inputmode="decimal" required>
+          <span>minutes par mois</span>
+        </div>
+        <p class="aide">Les minutes de voix transcrites par Gemini. Arrivée là, la personne n'a plus de micro, mais peut toujours écrire. Un micro oublié s'arrête tout seul au bout de 10 minutes.</p>
         <button type="submit">Enregistrer</button>
       </form>
     </section>
 
     <section>
       <h2>Personnes <span id="mois"></span></h2>
-      <p class="aide">Celles qui sont déjà venues. Une limite laissée vide suit la limite de tout le monde.</p>
+      <p class="aide">Celles qui sont déjà venues, et ce qu'elles ont consommé ce mois-ci. Une limite laissée vide suit celle de tout le monde.</p>
       <div class="defile">
         <table>
-          <thead><tr><th>Personne</th><th>Parcours</th><th>Dépensé ce mois-ci</th><th>Sa limite ($ par mois)</th></tr></thead>
+          <thead><tr><th>Personne</th><th>Parcours</th><th>Tuteur</th><th>Sa limite ($)</th><th>Dictée</th><th>Sa limite (min)</th><th></th></tr></thead>
           <tbody id="personnes"></tbody>
         </table>
       </div>

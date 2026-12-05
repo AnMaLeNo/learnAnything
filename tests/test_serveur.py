@@ -56,11 +56,12 @@ class FauxPortier:
 
 class ServeurTest(unittest.TestCase):
     def fausse_dictee(self, audio, genre, vocabulaire):
-        """À la place de Gemini : note ce qu'elle reçoit, rend un texte et ce qu'il a coûté."""
+        """À la place de Gemini : note ce qu'elle reçoit, rend un texte et la durée écoutée, en secondes."""
         self.dictees.append((audio, genre, list(vocabulaire)))
         if audio == b"panne":
             raise transcription.Echec("Gemini ne répond pas.")
-        return "Bonjour le tuteur.", 0.01
+        # « long » : dix minutes de voix ; « muet » : Gemini ne dit pas ce qu'il a écouté.
+        return "Bonjour le tuteur.", {b"long": 600.0, b"muet": None}.get(audio, 30.0)
 
     def setUp(self):
         self.donnees = tempfile.TemporaryDirectory()
@@ -77,10 +78,12 @@ class ServeurTest(unittest.TestCase):
         self.serveur.server_close()
         self.donnees.cleanup()
 
-    def appel(self, chemin, corps=None, genre="application/json", qui="alice"):
+    def appel(self, chemin, corps=None, genre="application/json", qui="alice", duree=None):
         requete = urllib.request.Request(self.base + chemin)
         if qui:
             requete.add_header("Cookie", f"qui={qui}")
+        if duree is not None:
+            requete.add_header("X-Duree", str(duree))
         if corps is not None:
             requete.data = corps if isinstance(corps, bytes) else json.dumps(corps).encode()
             requete.add_header("Content-Type", genre)
@@ -202,8 +205,8 @@ class ServeurTest(unittest.TestCase):
         self.assertTrue(self.lire("/api/moi")["bloquee"])
         # Le propriétaire relève sa limite : elle peut de nouveau écrire.
         alice = next(p for p in self.lire("/api/gestion", "antoine")["personnes"] if p["email"] == "alice@exemple.com")
-        self.assertEqual((alice["consomme"], alice["bloquee"], alice["limite"], alice["parcours"]), (6.0, True, None, 1))
-        self.assertEqual(self.appel(f"/api/gestion/personnes/{alice['id']}/limite", {"dollars": 10}, qui="antoine")[0], 200)
+        self.assertEqual((alice["dollars"], alice["bloquee"], alice["limite"], alice["parcours"]), (6.0, True, None, 1))
+        self.assertEqual(self.appel(f"/api/gestion/personnes/{alice['id']}/limites", {"dollars": 10}, qui="antoine")[0], 200)
         self.assertFalse(self.lire("/api/moi")["bloquee"])
         self.parler(identifiant, "suite")
 
@@ -213,24 +216,57 @@ class ServeurTest(unittest.TestCase):
         for chemin in ("/gestion", "/gestion.js", "/api/gestion"):
             self.assertEqual(self.appel(chemin, qui="alice")[0], 404, chemin)
             self.assertEqual(self.appel(chemin, qui="antoine")[0], 200, chemin)
-        self.assertEqual(self.appel("/api/gestion/limite", {"dollars": 0}, qui="alice")[0], 404)
+        self.assertEqual(self.appel("/api/gestion/limites", {"dollars": 0}, qui="alice")[0], 404)
         gestion = self.lire("/api/gestion", "antoine")
-        self.assertEqual((gestion["limite"], gestion["portail"]), (personnes.LIMITE, "https://auth.exemple.com"))
+        self.assertEqual((gestion["limite"], gestion["limite_dictee"], gestion["portail"]), (5.0, 60.0, "https://auth.exemple.com"))
         self.assertEqual([(p["email"], p["proprietaire"]) for p in gestion["personnes"]],
                          [("antoine@exemple.com", True), ("alice@exemple.com", False)])
         alice = gestion["personnes"][1]["id"]
         # Une limite pour tout le monde, puis une limite propre à Alice, puis le retour à celle de tout le monde.
-        code, _, corps = self.appel("/api/gestion/limite", {"dollars": 0.2}, qui="antoine")
-        self.assertEqual((code, json.loads(corps)["limite"]), (200, 0.2))
+        code, _, corps = self.appel("/api/gestion/limites", {"dollars": 0.2}, qui="antoine")
+        self.assertEqual((code, json.loads(corps)["limite"], json.loads(corps)["limite_dictee"]), (200, 0.2, 60.0))
         self.parler(self.creer("alice"), "gradient")  # 0,25 $
         self.assertTrue(self.lire("/api/moi")["bloquee"])
-        self.appel(f"/api/gestion/personnes/{alice}/limite", {"dollars": 3}, qui="antoine")
+        self.appel(f"/api/gestion/personnes/{alice}/limites", {"dollars": 3}, qui="antoine")
         self.assertFalse(self.lire("/api/moi")["bloquee"])
-        self.appel(f"/api/gestion/personnes/{alice}/limite", {"dollars": None}, qui="antoine")
+        self.appel(f"/api/gestion/personnes/{alice}/limites", {"dollars": None}, qui="antoine")
         self.assertTrue(self.lire("/api/moi")["bloquee"])
-        for refuse in ({"dollars": -1}, {"dollars": "5"}, {"dollars": True}, {}):
-            self.assertEqual(self.appel("/api/gestion/limite", refuse, qui="antoine")[0], 400, refuse)
-        self.assertEqual(self.appel("/api/gestion/personnes/absent/limite", {"dollars": 1}, qui="antoine")[0], 404)
+        # Rien n'est réglé si l'une des deux valeurs est refusée.
+        for refuse in ({"dollars": -1}, {"dollars": "5"}, {"dollars": True}, {}, {"dollars": 9, "minutes": -1}, {"minutes": None}):
+            self.assertEqual(self.appel("/api/gestion/limites", refuse, qui="antoine")[0], 400, refuse)
+        self.assertEqual(self.lire("/api/gestion", "antoine")["limite"], 0.2)
+        self.assertEqual(self.appel("/api/gestion/personnes/absent/limites", {"dollars": 1}, qui="antoine")[0], 404)
+
+    def test_limite_de_dictee(self):
+        identifiant = self.creer()
+        chemin = f"/api/parcours/{identifiant}/transcription"
+        gestion = json.loads(self.appel("/api/gestion/limites", {"minutes": 10.5}, qui="antoine")[2])
+        self.assertEqual((gestion["limite"], gestion["limite_dictee"]), (5.0, 10.5))
+        self.assertEqual(self.appel(chemin, b"long", "audio/webm")[0], 200)  # dix minutes
+        moi = self.lire("/api/moi")
+        self.assertEqual((moi["dictee"], moi["message_dictee"], moi["bloquee"]), (True, None, False))
+        self.assertEqual(self.appel(chemin, b"son", "audio/webm")[0], 200)  # trente secondes : la limite est atteinte
+        moi = self.lire("/api/moi")
+        self.assertEqual((moi["dictee"], moi["bloquee"]), (False, False))
+        self.assertIn("minutes de dictée", moi["message_dictee"])
+        code, _, corps = self.appel(chemin, b"son", "audio/webm")
+        self.assertEqual((code, json.loads(corps)["erreur"]), (429, moi["message_dictee"]))
+        # Sans micro, elle écrit toujours au tuteur ; et la dictée ne coûte aucun dollar.
+        self.parler(identifiant, "gradient")
+        alice = self.lire("/api/gestion", "antoine")["personnes"][1]
+        self.assertEqual((alice["minutes"], alice["sans_dictee"], alice["dollars"], alice["bloquee"]), (10.5, True, 0.25, False))
+        # Une limite de dictée à elle lui rend le micro ; le propriétaire, lui, n'en a pas.
+        self.appel(f"/api/gestion/personnes/{alice['id']}/limites", {"minutes": 30}, qui="antoine")
+        self.assertTrue(self.lire("/api/moi")["dictee"])
+        d_antoine = self.creer("antoine")
+        for _ in range(3):
+            self.assertEqual(self.appel(f"/api/parcours/{d_antoine}/transcription", b"long", "audio/webm", qui="antoine")[0], 200)
+        self.assertTrue(self.lire("/api/moi", "antoine")["dictee"])
+        # Si Gemini ne dit pas ce qu'il a écouté, c'est la durée mesurée par le navigateur qui compte, dix minutes au plus.
+        self.appel(chemin, b"muet", "audio/webm", duree=90)
+        self.assertEqual(self.lire("/api/gestion", "antoine")["personnes"][1]["minutes"], 12.0)
+        self.appel(chemin, b"muet", "audio/webm", duree=99999)
+        self.assertEqual(self.lire("/api/gestion", "antoine")["personnes"][1]["minutes"], 22.0)
 
     def test_les_parcours_d_avant_les_comptes_reviennent_au_proprietaire(self):
         ancien = self.creer("alice")
@@ -253,9 +289,10 @@ class ServeurTest(unittest.TestCase):
         chemin = f"/api/parcours/{identifiant}/transcription"
         code, _, corps = self.appel(chemin, b"\x1aE\xdf\xa3du son", "audio/webm;codecs=opus")
         self.assertEqual((code, json.loads(corps)), (200, {"texte": "Bonjour le tuteur."}))
-        # La dictée est comptée à la personne, comme le tuteur (0,25 $ le tour, 0,01 $ la dictée).
-        alice = self.serveur.RequestHandlerClass.application.personnes
-        self.assertAlmostEqual(alice.consomme(alice.venir("alice@exemple.com", False)["id"]), 0.26)
+        # Chacun son compteur : des dollars pour le tuteur (0,25 $ le tour), des minutes pour la dictée (30 s).
+        comptes = self.serveur.RequestHandlerClass.application.personnes
+        alice = comptes.venir("alice@exemple.com", False)["id"]
+        self.assertEqual((comptes.dollars(alice), comptes.minutes(alice)), (0.25, 0.5))
         # L'enregistrement arrive tel quel, et les titres des nœuds servent de vocabulaire.
         self.assertEqual(self.dictees, [(b"\x1aE\xdf\xa3du son", "audio/webm", ["Notion de gradient"])])
         self.assertEqual(self.appel(chemin, b"son", "audio/mp4")[0], 200)
@@ -336,9 +373,10 @@ class TranscriptionTest(unittest.TestCase):
         reponse = {"id": "i", "status": "completed", "steps": [{"type": "model_output", "content": [{"text": " Bonjour. "}]}]}
         self.assertEqual(transcription.texte_de(reponse), "Bonjour.")
         self.assertEqual(transcription.texte_de({"status": "completed"}), "")
-        # Le prix : 2 $ le million de jetons lus par le modèle.
-        self.assertAlmostEqual(transcription.cout_de({"usage": {"total_tokens": 1500, "total_input_tokens": 1400}}), 0.003)
-        self.assertEqual(transcription.cout_de({"status": "completed"}), 0.0)
+        # La durée écoutée : 25 jetons audio par seconde, d'après le tarif de Gemini.
+        lu = {"usage": {"total_tokens": 1501, "input_tokens_by_modality": [{"modality": "text", "tokens": 1}, {"modality": "audio", "tokens": 1500}]}}
+        self.assertEqual(transcription.duree_de(lu), 60.0)
+        self.assertIsNone(transcription.duree_de({"status": "completed"}))
         # La clé de Gemini reste au back : le tuteur ne la reçoit pas.
         self.assertNotIn("APPRENDRE_GEMINI_CLE", tuteur.environnement())
 
@@ -395,7 +433,7 @@ class ReposTest(unittest.TestCase):
         list(tour.suivre())
         self.assertEqual(self.journal, ["tour court", "tour long", "compactage à 120000", "compactage fini", "tour suite"])
         # Trois tours à 0,25 $ et le résumé à 0,50 $, comptés à la personne du parcours.
-        self.assertAlmostEqual(app.personnes.consomme(alice), 1.25)
+        self.assertAlmostEqual(app.personnes.dollars(alice), 1.25)
 
     def test_pas_de_compactage_tant_qu_on_travaille(self):
         app = self.application(repos=0.3)
@@ -432,7 +470,8 @@ class SeuleTest(unittest.TestCase):
             try:
                 with urllib.request.urlopen(base + "/api/moi", timeout=10) as r:
                     self.assertEqual(json.load(r), {"email": "local", "proprietaire": True, "bloquee": False,
-                                                    "message": None, "deconnexion": None, "dictee": False})
+                                                    "message": None, "deconnexion": None, "dictee": False,
+                                                    "message_dictee": None})
                 identifiant = app.depot.creer("x", "x", "x", app.personnes.venir("local", True)["id"])
                 envoi = urllib.request.Request(f"{base}/api/parcours/{identifiant}/transcription", data=b"son", headers={"Content-Type": "audio/webm"})
                 with self.assertRaises(urllib.error.HTTPError) as refus:

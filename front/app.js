@@ -356,6 +356,8 @@ async function lireCompte() {
   $("moi").hidden = !moi.deconnexion;
   $("moi-adresse").textContent = moi.email;
   $("moi-gestion").hidden = !moi.proprietaire;
+  $("moi-dictee").hidden = !moi.message_dictee;
+  $("moi-dictee").textContent = moi.message_dictee || "";
   $("moi-sortie").hidden = !moi.deconnexion;
   if (moi.deconnexion) $("moi-sortie").href = moi.deconnexion;
 }
@@ -426,6 +428,7 @@ $("saisie").addEventListener("submit", (e) => {
 // saisie : on le relit avant de l'envoyer. Un clic pour commencer, un clic pour finir.
 
 const micro = $("micro");
+const DICTEE_MAX = 10 * 60; // secondes : un micro oublié s'arrête tout seul
 let prise = null; // l'enregistrement en cours : { enregistreur, minuteur }
 
 function noteDictee(message) {
@@ -462,10 +465,15 @@ async function commencerDictee() {
     flux.getTracks().forEach((piste) => piste.stop()); // rend le micro : le témoin du navigateur s'éteint
     clearInterval(prise.minuteur);
     prise = null;
-    transcrireDictee(new Blob(morceaux, { type: enregistreur.mimeType || genre || "audio/webm" }));
+    transcrireDictee(new Blob(morceaux, { type: enregistreur.mimeType || genre || "audio/webm" }), (Date.now() - debut) / 1000);
   });
   const minuteur = setInterval(() => {
     const s = Math.floor((Date.now() - debut) / 1000);
+    if (s >= DICTEE_MAX) {
+      // Ce qui a été dit jusque-là est transcrit, comme après un clic.
+      noteDictee("Le micro s'est arrêté tout seul au bout de 10 minutes.");
+      return enregistreur.stop();
+    }
     etatMicro("ecoute", `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`);
   }, 500);
   prise = { enregistreur, minuteur };
@@ -473,29 +481,33 @@ async function commencerDictee() {
   enregistreur.start();
 }
 
-async function transcrireDictee(audio) {
+async function transcrireDictee(audio, duree) {
   if (!audio.size || !courant) return etatMicro("repos");
   etatMicro("transcrit");
   try {
     const reponse = await fetch(`api/parcours/${courant}/transcription`, {
       method: "POST",
-      headers: { "Content-Type": audio.type },
+      headers: { "Content-Type": audio.type, "X-Duree": duree.toFixed(1) },
       body: audio,
     });
     const donnees = await reponse.json();
-    if (!reponse.ok) throw new Error(donnees.erreur || `Erreur ${reponse.status}`);
-    const dit = (donnees.texte || "").trim();
-    if (!dit) noteDictee("Je n'ai rien entendu.");
+    if (reponse.status === 429) noteDictee(donnees.erreur); // une limite du mois est atteinte
     else {
-      const avant = saisie.value.trimEnd();
-      saisie.value = avant ? `${avant} ${dit}` : dit;
-      ajuster();
-      if (!matchMedia("(pointer: coarse)").matches) saisie.focus();
+      if (!reponse.ok) throw new Error(donnees.erreur || `Erreur ${reponse.status}`);
+      const dit = (donnees.texte || "").trim();
+      if (!dit) noteDictee("Je n'ai rien entendu.");
+      else {
+        const avant = saisie.value.trimEnd();
+        saisie.value = avant ? `${avant} ${dit}` : dit;
+        ajuster();
+        if (!matchMedia("(pointer: coarse)").matches) saisie.focus();
+      }
     }
   } catch (e) {
     noteDictee(`La transcription a échoué : ${e.message}`);
   }
   etatMicro("repos");
+  lireCompte().catch(() => {}); // cette dictée a pu finir les minutes du mois
 }
 
 micro.addEventListener("click", () => {

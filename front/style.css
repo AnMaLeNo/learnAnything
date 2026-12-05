@@ -256,6 +256,8 @@ body.gestion { display: block; height: auto; }
 .gestion h2 { font-size: 1.1rem; margin: 0 0 0.4rem; }
 .gestion h2 span { font-weight: 400; color: var(--doux); }
 .gestion .aide { margin: 0 0 0.8rem; color: var(--doux); font-size: 0.92rem; max-width: 44rem; }
+.gestion #defaut label { min-width: 4rem; font-weight: 600; }
+.gestion #defaut .aide { margin: 0.3rem 0 0.9rem; }
 .gestion .aide a { color: var(--accent); }
 .gestion .ligne { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin: 0; }
 .gestion input[type="number"] {
