@@ -5,7 +5,8 @@ import "katex/dist/katex.min.css";
 import { type Resume, api } from "./api";
 import { arreterLeMicro, brancherDictee, dicteeEnCours } from "./dictee";
 import { envoyer, lireCompte, majEnvoyer, montrer, ouvrir } from "./discussion";
-import { $ } from "./dom";
+import { $, tactile } from "./dom";
+import { brancherEcran } from "./ecran";
 import { etat } from "./etat";
 import { brancherNoeuds } from "./noeuds";
 
@@ -65,14 +66,6 @@ $("creation").addEventListener("submit", async (e) => {
   }
 });
 
-const boutons = document.querySelectorAll<HTMLButtonElement>("#onglets button");
-for (const bouton of boutons) {
-  bouton.addEventListener("click", () => {
-    $("vues").dataset.vue = bouton.dataset.vue;
-    for (const b of boutons) b.classList.toggle("actif", b === bouton);
-  });
-}
-
 // ------------------------------------------------------------------ La saisie
 
 const ajuster = (): void => { saisie.style.height = "auto"; saisie.style.height = saisie.scrollHeight + 2 + "px"; };
@@ -84,6 +77,7 @@ function envoyerSaisie(): void {
   if (!texte || etat.occupe || etat.bloquee || !etat.courant) return;
   saisie.value = "";
   ajuster();
+  if (tactile()) saisie.blur(); // le clavier se range : la réponse a tout l'écran pour se lire
   void envoyer(texte);
 }
 
@@ -113,6 +107,7 @@ brancherDictee((transcrite) => {
 // ------------------------------------------------------------------ Le reste de la page
 
 brancherNoeuds();
+brancherEcran();
 document.addEventListener("click", (e) => {
   if (!(e.target as Element).closest("#moi")) $<HTMLDetailsElement>("moi").open = false;
 });

@@ -5,3 +5,6 @@ export function $<T extends HTMLElement = HTMLElement>(id: string): T {
   if (!element) throw new Error(`élément absent de la page : #${id}`);
   return element as T;
 }
+
+/** Vrai sur un écran qu'on touche : un téléphone, une tablette. */
+export const tactile = (): boolean => matchMedia("(pointer: coarse)").matches;

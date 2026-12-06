@@ -1,6 +1,7 @@
 // Les nœuds : les notions apprises, leur liste, leur fiche, et leurs noms cliquables dans les textes.
 
 import type { Noeud } from "./api";
+import { couche, fermerCouche } from "./couches";
 import { $ } from "./dom";
 import { markdown } from "./markdown";
 
@@ -47,6 +48,13 @@ export function rendre(element: Element, texte: string): void {
   relier(element);
 }
 
+/** La fiche est ouverte, et c'est une couche : « retour » la ferme. */
+let ficheEnCouche = false;
+function fermerFiche(): void {
+  ficheEnCouche = false;
+  $<HTMLDialogElement>("fiche").close();
+}
+
 function ouvrirFiche(id: string): void {
   const n = noeuds.find((x) => String(x.id) === id);
   if (!n) return;
@@ -55,14 +63,19 @@ function ouvrirFiche(id: string): void {
   rendre($("fiche-explication"), n.explication);
   // Dans la fiche d'une notion, son propre nom n'a pas à renvoyer vers elle-même.
   $("fiche-explication").querySelectorAll(`button.notion[data-noeud="${n.id}"]`).forEach((b) => b.replaceWith(b.textContent ?? ""));
-  if (!fiche.open) fiche.showModal();
+  // D'une fiche à une autre (une notion citée dans l'explication), c'est la même couche.
+  if (!fiche.open) {
+    fiche.showModal();
+    ficheEnCouche = true;
+    couche(fermerFiche);
+  }
   fiche.scrollTop = 0;
 }
 
 /** Remplace la liste des nœuds, et relie leurs noms dans la discussion déjà affichée. */
 export function majNoeuds(nouveaux: Noeud[]): void {
   noeuds = nouveaux;
-  $("compte").textContent = noeuds.length ? `(${noeuds.length})` : "";
+  $("notions").textContent = `${noeuds.length} notion${noeuds.length > 1 ? "s" : ""}`;
   $("aucun").hidden = noeuds.length > 0;
   const liste = $("liste");
   liste.textContent = "";
@@ -82,6 +95,17 @@ export function brancherNoeuds(): void {
     const cible = (e.target as Element).closest<HTMLElement>("[data-noeud]");
     if (cible?.dataset.noeud) ouvrirFiche(cible.dataset.noeud);
   });
-  $("fiche-fermer").addEventListener("click", () => fiche.close());
-  fiche.addEventListener("click", (e) => { if (e.target === fiche) fiche.close(); });
+  $("fiche-fermer").addEventListener("click", fermerCouche);
+  fiche.addEventListener("click", (e) => { if (e.target === fiche) fermerCouche(); });
+  // Fermée par le navigateur lui-même (la touche Échap) : son entrée d'historique s'en va avec elle.
+  fiche.addEventListener("close", () => { if (ficheEnCouche) fermerCouche(); });
+
+  // Sur un téléphone, les notions sont un volet qui glisse par-dessus la discussion.
+  $("notions").addEventListener("click", () => {
+    document.body.classList.add("volet");
+    couche(() => document.body.classList.remove("volet"));
+    $("volet-fermer").focus(); // le clavier, s'il était ouvert, se range
+  });
+  $("volet-fermer").addEventListener("click", fermerCouche);
+  $("voile").addEventListener("click", fermerCouche);
 }

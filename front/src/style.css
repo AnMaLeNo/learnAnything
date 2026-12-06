@@ -8,6 +8,9 @@
   --accent-clair: #e3efe9;
   --eleve: #e8e6df;
   --alerte: #a23b2a;
+  /* Les marges de côté : au moins celles de l'encoche d'un téléphone tenu couché. */
+  --gauche: max(0.9rem, env(safe-area-inset-left));
+  --droite: max(0.9rem, env(safe-area-inset-right));
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -23,9 +26,14 @@
   }
 }
 * { box-sizing: border-box; }
-html, body { height: 100%; }
+/* Rien ne dépasse de l'écran : ni la page ni ce qui attend à côté (le volet des notions, rangé à droite). */
+html { height: 100%; overflow: hidden; }
 body {
   margin: 0;
+  /* La hauteur visible : sur un téléphone, celle de l'écran moins le clavier (voir ecran.ts). */
+  height: var(--hauteur, 100dvh);
+  position: relative;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   background: var(--fond);
@@ -34,6 +42,7 @@ body {
 }
 [hidden] { display: none !important; }
 button, input, select, textarea { font: inherit; color: inherit; }
+button, select, summary, a { touch-action: manipulation; }
 button {
   border: 1px solid var(--trait);
   background: var(--papier);
@@ -49,10 +58,11 @@ header {
   display: flex;
   align-items: center;
   gap: 0.6rem;
-  padding: 0.6rem 0.9rem;
+  padding: 0.6rem var(--droite) 0.6rem var(--gauche);
   border-bottom: 1px solid var(--trait);
   background: var(--papier);
 }
+#barre { padding-top: max(0.6rem, env(safe-area-inset-top)); }
 header h1 { font-size: 1rem; margin: 0 auto 0 0; letter-spacing: 0.01em; }
 header select {
   max-width: 45vw;
@@ -91,7 +101,7 @@ header select {
 #moi p { margin: 0; color: var(--doux); font-size: 0.9rem; overflow-wrap: anywhere; }
 #moi a { color: var(--accent); }
 
-#creation { padding: 1rem 0.9rem; max-width: 46rem; width: 100%; margin: 0 auto; overflow-y: auto; }
+#creation { padding: 1rem var(--droite) calc(1rem + env(safe-area-inset-bottom)) var(--gauche); max-width: 46rem; width: 100%; margin: 0 auto; overflow-y: auto; }
 #creation h2 { font-size: 1.1rem; margin: 0 0 0.6rem; }
 #creation label { display: block; font-weight: 600; margin: 0.8rem 0 0.3rem; }
 #creation label span { display: block; font-weight: 400; font-size: 0.85rem; color: var(--doux); }
@@ -110,28 +120,23 @@ header select {
 .alerte { color: var(--alerte); }
 #panne { text-align: center; margin: 2rem 1rem; }
 
-#onglets { display: flex; border-bottom: 1px solid var(--trait); background: var(--papier); }
-#onglets button {
-  flex: 1;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  background: none;
-  color: var(--doux);
-  padding: 0.55rem;
-}
-#onglets button.actif { color: var(--encre); border-bottom-color: var(--accent); }
-#compte { font-size: 0.8rem; color: var(--doux); }
-
 #vues { flex: 1; min-height: 0; display: flex; }
-#vues > section { flex: 1; min-width: 0; min-height: 0; display: none; flex-direction: column; }
-#vues[data-vue="discussion"] > #discussion,
-#vues[data-vue="noeuds"] > #noeuds { display: flex; }
+#vues > section { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 
 /* Discussion */
-#fil { flex: 1; overflow-y: auto; padding: 1rem 0.9rem; display: flex; flex-direction: column; gap: 0.7rem; }
-.bulle { max-width: 44rem; width: fit-content; overflow-wrap: anywhere; }
-.bulle.tuteur { align-self: flex-start; }
+#fil {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 1rem var(--droite) 1rem var(--gauche);
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+.bulle { max-width: min(44rem, 100%); width: fit-content; overflow-wrap: anywhere; }
+/* Une formule plus large que l'écran se fait défiler dans son message, sans élargir la page.
+   (Sans flex-shrink, un message qui défile se laisserait écraser par ceux qui le suivent.) */
+.bulle.tuteur { align-self: flex-start; overflow-x: auto; flex-shrink: 0; }
 .bulle.eleve {
   align-self: flex-end;
   background: var(--eleve);
@@ -150,6 +155,7 @@ header select {
   border-radius: 999px;
   padding: 0.15rem 0.7rem;
 }
+@media (pointer: coarse) { .pastille { padding: 0.35rem 0.8rem; } }
 .attente { align-self: flex-start; color: var(--doux); font-size: 0.9rem; }
 .attente::after { content: "…"; animation: points 1.2s steps(4, end) infinite; display: inline-block; overflow: hidden; vertical-align: bottom; width: 0; }
 @keyframes points { to { width: 1.2em; } }
@@ -172,7 +178,8 @@ header select {
 .rendu pre { background: var(--papier); border: 1px solid var(--trait); border-radius: 8px; padding: 0.6rem 0.8rem; overflow-x: auto; }
 .rendu pre code { border: 0; padding: 0; background: none; }
 .rendu hr { border: 0; border-top: 1px solid var(--trait); margin: 0.8rem 0; }
-.rendu table { border-collapse: collapse; margin: 0.6rem 0; display: block; overflow-x: auto; }
+/* Un tableau trop large se fait défiler : ses mots ne se coupent pas en deux pour le faire tenir. */
+.rendu table { border-collapse: collapse; margin: 0.6rem 0; display: block; overflow-x: auto; overflow-wrap: normal; }
 .rendu th, .rendu td { border: 1px solid var(--trait); padding: 0.25rem 0.6rem; text-align: left; }
 .rendu .katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.2rem 0; margin: 0.6rem 0; }
 .rendu .formule { display: block; }
@@ -193,19 +200,20 @@ header select {
   display: flex;
   gap: 0.5rem;
   align-items: flex-end;
-  padding: 0.6rem 0.9rem calc(0.6rem + env(safe-area-inset-bottom));
+  padding: 0.6rem var(--droite) calc(0.6rem + env(safe-area-inset-bottom)) var(--gauche);
   border-top: 1px solid var(--trait);
   background: var(--papier);
 }
 #texte {
   flex: 1;
   resize: none;
-  max-height: 40vh;
+  max-height: calc(var(--hauteur, 100dvh) * 0.4);
   border: 1px solid var(--trait);
   border-radius: 10px;
   background: var(--fond);
   padding: 0.5rem 0.7rem;
 }
+#envoyer svg { display: none; width: 1.25rem; height: 1.55em; }
 
 /* Dictée */
 #micro { display: flex; align-items: center; gap: 0.35rem; padding: 0.45rem 0.6rem; font-variant-numeric: tabular-nums; }
@@ -214,11 +222,11 @@ header select {
 #micro[data-etat="ecoute"] svg { animation: ecoute 1.2s ease-in-out infinite; }
 #micro[data-etat="transcrit"] svg { animation: ecoute 0.6s ease-in-out infinite; }
 @keyframes ecoute { 50% { opacity: 0.3; } }
-#limite { margin: 0; padding: 0.6rem 0.9rem; font-size: 0.95rem; background: var(--accent-clair); border-top: 1px solid var(--trait); }
-#dictee-note { margin: 0; padding: 0.35rem 0.9rem; font-size: 0.9rem; background: var(--papier); border-top: 1px solid var(--trait); }
+#limite { margin: 0; padding: 0.6rem var(--droite) 0.6rem var(--gauche); font-size: 0.95rem; background: var(--accent-clair); border-top: 1px solid var(--trait); }
+#dictee-note { margin: 0; padding: 0.35rem var(--droite) 0.35rem var(--gauche); font-size: 0.9rem; background: var(--papier); border-top: 1px solid var(--trait); }
 
 /* Nœuds */
-#noeuds { overflow-y: auto; padding: 0.9rem; }
+#noeuds { overflow-y: auto; overscroll-behavior: contain; padding: 0.9rem; }
 #noeuds h2 { font-size: 1rem; margin: 1rem 0 0.4rem; }
 #cadre { background: var(--papier); border: 1px solid var(--trait); border-radius: 10px; padding: 0.5rem 0.8rem; }
 #cadre summary { cursor: pointer; font-weight: 600; }
@@ -245,14 +253,91 @@ header select {
 #fiche header h2 { font-size: 1.05rem; margin: 0 auto 0 0; }
 #fiche-explication { padding: 0.9rem; }
 
-@media (min-width: 60rem) {
-  #onglets { display: none; }
-  #vues > section { display: flex !important; }
+/* Sur un ordinateur : la discussion à gauche, les notions à droite. */
+@media (width >= 60rem) {
+  #notions, #voile, #noeuds > header { display: none; }
   #vues > #noeuds { flex: 0 0 22rem; border-left: 1px solid var(--trait); }
 }
 
+/* Sur un téléphone ou une tablette : la discussion a tout l'écran, et les notions sont un volet qui
+   glisse depuis la droite. */
+@media (width < 60rem) {
+  #barre { gap: 0.4rem; }
+  /* Le nom du parcours tient lieu de titre. */
+  #barre:has(#choix:not([hidden])) h1 { display: none; }
+  #barre select { flex: 1; min-width: 0; max-width: none; text-overflow: ellipsis; }
+  #nouveau span { display: none; }
+  #notions {
+    border: 0;
+    border-radius: 999px;
+    padding: 0.5rem 0.8rem;
+    background: var(--accent-clair);
+    color: var(--accent);
+    font-size: 0.9rem;
+    white-space: nowrap;
+  }
+
+  #envoyer { padding: 0.45rem 0.6rem; }
+  #envoyer svg { display: block; }
+  #envoyer span { display: none; }
+
+  #noeuds {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 10;
+    width: min(100%, 26rem);
+    padding: 0 var(--droite) calc(0.9rem + env(safe-area-inset-bottom)) 0.9rem;
+    background: var(--fond);
+    transform: translateX(100%);
+    visibility: hidden;
+    transition: transform 0.22s ease, visibility 0s 0.22s;
+  }
+  .volet #noeuds { transform: none; visibility: visible; transition: transform 0.22s ease; }
+  #noeuds > header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    margin: 0 calc(-1 * var(--droite)) 0.9rem -0.9rem;
+    padding: max(0.35rem, env(safe-area-inset-top)) 0.4rem 0.35rem;
+  }
+  #volet-fermer { display: flex; align-items: center; gap: 0.2rem; color: var(--accent); padding-left: 0.3rem; }
+  #volet-fermer svg { width: 1.25rem; height: 1.25rem; }
+  #voile {
+    position: absolute;
+    inset: 0;
+    z-index: 9;
+    background: rgb(0 0 0 / 0.45);
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.22s ease, visibility 0s 0.22s;
+  }
+  .volet #voile { opacity: 1; visibility: visible; transition: opacity 0.22s ease; }
+}
+
+/* Sur un téléphone, la fiche d'une notion est une feuille qui monte du bas. */
+@media (width < 40rem) {
+  #fiche {
+    width: 100%;
+    max-width: 100%;
+    max-height: calc(var(--hauteur, 100dvh) - 2.5rem);
+    margin: auto 0 0;
+    border-width: 1px 0 0;
+    border-radius: 16px 16px 0 0;
+    overscroll-behavior: contain;
+  }
+  #fiche[open] { animation: monte 0.22s ease; }
+  #fiche header { border-radius: 16px 16px 0 0; }
+  #fiche-explication { padding-bottom: calc(1.2rem + env(safe-area-inset-bottom)); }
+}
+@keyframes monte { from { transform: translateY(100%); } }
+@media (prefers-reduced-motion: reduce) {
+  #noeuds, #voile, .volet #noeuds, .volet #voile { transition: none; }
+  #fiche[open] { animation: none; }
+}
+
 /* La page de gestion, pour le propriétaire. */
-body.gestion { display: block; height: auto; }
+html:has(.gestion) { overflow: visible; }
+body.gestion { display: block; height: auto; overflow: visible; }
 .gestion header a { color: var(--accent); }
 .gestion main { max-width: 52rem; margin: 0 auto; padding: 0.5rem 0.9rem 3rem; }
 .gestion section { margin-top: 1.6rem; }
@@ -277,3 +362,16 @@ body.gestion { display: block; height: auto; }
 .gestion th { font-size: 0.85rem; font-weight: 600; color: var(--doux); }
 .gestion td .ligne { flex-wrap: nowrap; }
 .gestion .atteinte { color: var(--alerte); font-size: 0.85rem; white-space: nowrap; }
+/* Sur un téléphone, le tableau des personnes devient une carte par personne. */
+@media (width < 40rem) {
+  .gestion .defile { overflow: visible; background: none; border: 0; }
+  .gestion thead { display: none; }
+  .gestion table, .gestion tbody, .gestion tr { display: block; }
+  .gestion table { white-space: normal; }
+  .gestion tr { background: var(--papier); border: 1px solid var(--trait); border-radius: 10px; padding: 0.4rem 0.8rem; margin-bottom: 0.6rem; }
+  .gestion td { display: flex; align-items: center; gap: 0.5rem; padding: 0.3rem 0; border: 0; }
+  .gestion td::before { content: attr(data-colonne); margin-right: auto; color: var(--doux); font-size: 0.9rem; }
+  .gestion td:first-child { font-weight: 600; overflow-wrap: anywhere; }
+  .gestion td:first-child::before { content: none; }
+  .gestion td:empty { display: none; }
+}

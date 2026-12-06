@@ -2,15 +2,18 @@
 <html lang="fr">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1f2226" media="(prefers-color-scheme: dark)">
   <title>learnAnything</title>
   <link rel="stylesheet" href="./src/style.css">
 </head>
 <body>
-  <header>
+  <header id="barre">
     <h1>learnAnything</h1>
     <select id="choix" aria-label="Parcours" hidden></select>
-    <button id="nouveau" type="button">＋ Parcours</button>
+    <button id="nouveau" type="button" aria-label="Nouveau parcours" title="Nouveau parcours">＋<span> Parcours</span></button>
+    <button id="notions" type="button" hidden></button>
     <details id="moi" hidden>
       <summary aria-label="Mon compte" title="Mon compte">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
@@ -48,12 +51,7 @@ Profil : dernière année de licence ou de master dans un domaine quantitatif (i
     <p id="creation-erreur" class="alerte" hidden></p>
   </form>
 
-  <nav id="onglets" hidden>
-    <button type="button" data-vue="discussion" class="actif">Discussion</button>
-    <button type="button" data-vue="noeuds">Nœuds <span id="compte"></span></button>
-  </nav>
-
-  <main id="vues" data-vue="discussion" hidden>
+  <main id="vues" hidden>
     <section id="discussion">
       <div id="fil" aria-live="polite"></div>
       <p id="dictee-note" class="alerte" hidden></p>
@@ -64,10 +62,20 @@ Profil : dernière année de licence ou de master dans un domaine quantitatif (i
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
           <span id="micro-temps"></span>
         </button>
-        <button type="submit" id="envoyer">Envoyer</button>
+        <button type="submit" id="envoyer" aria-label="Envoyer">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V5M5 12l7-7 7 7"/></svg>
+          <span>Envoyer</span>
+        </button>
       </form>
     </section>
+    <div id="voile"></div>
     <section id="noeuds">
+      <header>
+        <button type="button" id="volet-fermer" class="discret">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+          Discussion
+        </button>
+      </header>
       <details id="cadre">
         <summary>Objectif et point de départ</summary>
         <h3>Objectif</h3>

@@ -1,7 +1,7 @@
 // La dictée : le micro enregistre la voix, le back la fait transcrire, et le texte se pose dans la
 // zone de saisie, où on le relit avant de l'envoyer. Un clic pour commencer, un clic pour finir.
 
-import { $ } from "./dom";
+import { $, tactile } from "./dom";
 import { etat } from "./etat";
 
 const micro = $<HTMLButtonElement>("micro");
@@ -99,7 +99,7 @@ export function brancherDictee(apres: (transcrite: boolean) => void): void {
             const avant = saisie.value.trimEnd();
             saisie.value = avant ? `${avant} ${dit}` : dit;
             ajuster();
-            if (!matchMedia("(pointer: coarse)").matches) saisie.focus();
+            if (!tactile()) saisie.focus(); // sur un téléphone, le clavier cacherait ce qu'on vient de dicter
           }
         }
       } catch (e) {

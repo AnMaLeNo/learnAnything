@@ -8,6 +8,8 @@ Quand on peine à apprendre quelque chose, c'est presque toujours qu'une explica
 
 On crée un **parcours** : un objectif (une offre de stage entière, par exemple) et un point de départ (« les additions et les multiplications »). Un tuteur choisit alors la prochaine notion, l'explique, pose une petite question, et quand elle est comprise l'enregistre comme un **nœud** : un titre et l'explication donnée. Les nœuds se relisent d'un clic, depuis leur liste ou depuis leur nom dans la discussion.
 
+La page a deux mises en page. Sur un ordinateur, la discussion est à gauche et les notions apprises à droite. Sur un téléphone ou une tablette (moins de 60rem de large), la discussion a tout l'écran : le bouton « N notions » de l'en-tête fait glisser les notions depuis la droite, la fiche d'une notion monte du bas, et le geste « retour » ferme ce qui est ouvert au lieu de quitter l'appli (`front/src/couches.ts`). Quand le clavier s'ouvre, la page se cale sur ce qui reste visible (`front/src/ecran.ts`).
+
 On peut suivre plusieurs parcours. Ce qu'on a appris dans l'un est appris pour les autres : le tuteur d'un parcours lit les titres des notions des autres parcours de la même personne, ne les réexplique pas, et s'appuie dessus en disant où elles ont été apprises. Une notion reste dans le parcours où elle a été apprise. À la création, la case « Partir de mes notions » (proposée dès qu'on a appris quelque chose) remplace le point de départ écrit : le tuteur commence par la première notion qui manque.
 
 ```

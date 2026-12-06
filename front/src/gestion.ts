@@ -44,6 +44,11 @@ function afficher(g: Gestion): void {
   }
   const corps = $<HTMLTableSectionElement>("personnes");
   corps.textContent = "";
+  const colonnes = [...document.querySelectorAll("thead th")].map((th) => th.textContent ?? "");
+  // Sur un téléphone, chaque personne est une carte : chaque case y porte le nom de sa colonne.
+  const nommer = (rang: HTMLTableRowElement): void => {
+    [...rang.cells].forEach((cellule, i) => { cellule.dataset.colonne = colonnes[i]; });
+  };
   for (const p of g.personnes) {
     const rang = corps.insertRow();
     rang.insertCell().textContent = p.email;
@@ -54,6 +59,7 @@ function afficher(g: Gestion): void {
       consomme(rang.insertCell(), minutes(p.minutes), false);
       rang.insertCell().textContent = "Sans limite";
       rang.insertCell();
+      nommer(rang);
       continue;
     }
     // Les deux champs de la ligne appartiennent au formulaire de sa dernière case.
@@ -74,6 +80,7 @@ function afficher(g: Gestion): void {
     const bouton = formulaire.appendChild(document.createElement("button"));
     bouton.type = "submit";
     bouton.textContent = "OK";
+    nommer(rang);
     formulaire.addEventListener("submit", (e) => {
       e.preventDefault();
       void regler(`api/gestion/personnes/${p.id}/limites`, { dollars: nombre(enDollars), minutes: nombre(enMinutes) });

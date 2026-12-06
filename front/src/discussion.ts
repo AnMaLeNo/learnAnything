@@ -14,6 +14,12 @@ export const majEnvoyer = (): void => {
 
 const presDuBas = (): boolean => fil.scrollHeight - fil.scrollTop - fil.clientHeight < 120;
 
+// Quand la discussion change de hauteur (le clavier s'ouvre, la saisie grandit), elle reste en bas
+// si elle y était : le dernier message ne passe pas sous le clavier.
+let enBas = true;
+fil.addEventListener("scroll", () => { enBas = presDuBas(); });
+new ResizeObserver(() => { if (enBas) fil.scrollTop = fil.scrollHeight; }).observe(fil);
+
 function poser<T extends HTMLElement>(element: T): T {
   const suivre = presDuBas();
   const attente = fil.querySelector(".attente");
@@ -64,7 +70,7 @@ function attendre(oui: boolean): void {
 export function montrer(creation: boolean): void {
   $("creation").hidden = !creation;
   $("vues").hidden = creation;
-  $("onglets").hidden = creation;
+  $("notions").hidden = creation;
 }
 
 /** Ouvre un parcours : sa discussion, ses nœuds, et s'il est en train de répondre. */
