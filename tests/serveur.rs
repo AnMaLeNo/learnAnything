@@ -475,6 +475,22 @@ async fn dictee_et_sa_limite() {
     let panne = banc.dicter(&identifiant, b"panne", "audio/webm", "alice", None).await;
     assert_eq!((panne.0, panne.1["erreur"].as_str().unwrap()), (502, "Gemini a refusé la transcription (500) : en panne"));
 
+    // Chaque dictée parvenue à Gemini est gardée : l'enregistrement tel quel, et une ligne de journal.
+    let dictees = banc.dossier.path().join("donnees/dictees");
+    let journal: Vec<Value> = std::fs::read_to_string(dictees.join("journal.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(journal.len(), 3);
+    let (premiere, panne) = (&journal[0], &journal[2]);
+    assert_eq!(std::fs::read(dictees.join(premiere["audio"].as_str().unwrap())).unwrap(), b"du son");
+    assert!(premiere["audio"].as_str().unwrap().ends_with(".webm") && journal[1]["audio"].as_str().unwrap().ends_with(".m4a"));
+    assert_eq!((&premiere["personne"], &premiere["parcours"]), (&json!(personne), &json!(identifiant)));
+    assert_eq!((&premiere["genre"], &premiere["octets"], &premiere["duree_navigateur"]), (&json!("audio/webm"), &json!(6), &json!(null)));
+    assert_eq!(premiere["demande"], json!({ "model": "gemini-3.5-transcribe", "transcription_config": { "mode": "smart", "language_codes": ["fr-FR"], "custom_vocabulary": ["Notion de gradient"] } }));
+    assert_eq!((&premiere["texte"], &premiere["secondes"]), (&json!("Bonjour le tuteur."), &json!(30.0)));
+    assert_eq!(premiere["reponse"]["usage"]["input_tokens_by_modality"][0]["tokens"], 750);
+    assert!(premiere["delai"].is_number() && premiere["erreur"].is_null());
+    assert_eq!(std::fs::read(dictees.join(panne["audio"].as_str().unwrap())).unwrap(), b"panne");
+    assert_eq!((&panne["erreur"], &panne["texte"]), (&json!("Gemini a refusé la transcription (500) : en panne"), &json!(null)));
+
     // La limite de dictée, en minutes : onze et demie pour tout le monde.
     let regle = banc.poster("/api/gestion/limites", json!({ "minutes": 11.5 }), "antoine").await.1;
     assert_eq!((&regle["limite"], &regle["limite_dictee"]), (&json!(5.0), &json!(11.5)));

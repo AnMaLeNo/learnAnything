@@ -6,6 +6,7 @@
 pub mod application;
 pub mod depot;
 pub mod dictee;
+pub mod enregistrements;
 pub mod http;
 pub mod identite;
 pub mod mcp;

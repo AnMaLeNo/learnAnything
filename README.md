@@ -21,6 +21,7 @@ src/              le back, en Rust : un seul programme
   noeuds.rs       les nœuds d'un parcours
   mcp.rs          le seul outil du tuteur : un serveur MCP (lister_noeuds, creer_noeud)
   dictee.rs       fait transcrire un enregistrement par Gemini
+  enregistrements.rs  garde chaque dictée : la voix, la demande à Gemini, sa réponse
 front/            la page, en TypeScript, assemblée par Vite
   index.html      l'appli : discussion, nœuds, formulaire d'un nouveau parcours, micro
   gestion.html    la page de gestion du propriétaire
@@ -71,7 +72,9 @@ La page `/gestion`, réservée au propriétaire, montre les personnes déjà ven
 
 Pour parler au lieu de taper : le bouton micro enregistre la voix dans le navigateur (un clic pour commencer, un clic pour finir), le back envoie l'enregistrement à Gemini (`gemini-3.5-transcribe`, le modèle de Google fait pour la transcription), et le texte se pose dans la zone de saisie, où on le relit avant de l'envoyer. Les titres des nœuds du parcours sont donnés au modèle comme vocabulaire attendu. Claude ne reçoit pas d'audio : le tuteur ne voit que le texte, comme s'il avait été tapé.
 
-Il faut une clé d'API Gemini dans `APPRENDRE_GEMINI_CLE` ; sans elle, le bouton n'apparaît pas. La clé reste dans le back : elle ne passe ni au front ni au tuteur. L'enregistrement n'est pas gardé.
+Il faut une clé d'API Gemini dans `APPRENDRE_GEMINI_CLE` ; sans elle, le bouton n'apparaît pas. La clé reste dans le back : elle ne passe ni au front ni au tuteur.
+
+Chaque dictée est gardée, pour pouvoir y revenir quand quelqu'un rapporte une transcription bizarre, et pour essayer plus tard d'autres modèles sur de vraies voix : l'enregistrement tel que le navigateur l'a envoyé, et une ligne de journal (qui, quand, dans quel parcours, ce qui a été demandé à Gemini, sa réponse entière ou son refus, le temps qu'il a mis). Le back ne sert rien de tout ça : ça se lit sur le disque, sous `<données>/dictees/`. Rien n'est effacé tout seul.
 
 ## Lancer en local
 
@@ -89,6 +92,8 @@ Réglages, par l'environnement : `APPRENDRE_DONNEES`, `APPRENDRE_FRONT` (le fron
 ## Les données
 
 Sous `<données>/` : `personnes.json` (les deux limites par défaut ; pour chaque personne son adresse, sa date d'arrivée, ses limites si elle en a à elle) et `consommation.jsonl` (les dépenses : des dollars pour le tuteur, des secondes pour la dictée).
+
+Sous `<données>/dictees/` : les enregistrements de la dictée, rangés par mois (`2026-12/20261206T172003-1a2b3c4d.webm`), et `journal.jsonl`, une ligne par dictée : `le`, `personne`, `parcours`, `audio` (le fichier), `genre`, `octets`, `duree_navigateur` (ce que la page a mesuré), `demande` (le modèle et les réglages envoyés à Gemini, vocabulaire compris), `delai` (secondes d'attente), puis `texte`, `secondes` (ce que Gemini dit avoir écouté) et `reponse` (sa réponse entière), ou `erreur`.
 
 Sous `<données>/parcours/<id>/` : `parcours.json` (nom, objectif, départ, la personne à qui il est, session du tuteur, sa taille en jetons, heure du dernier tour), `noeuds.json` (les nœuds), `messages.jsonl` (la discussion affichée), `consignes.md` (le prompt du tuteur, réécrit à chaque message), `cout.json` (ce que la session a déjà coûté). L'historique que Claude Code garde de la session est dans `~/.claude/projects/` (`/claude/projects/` en conteneur) ; s'il disparaît, le tuteur ouvre une session neuve et retrouve ce qui a été appris dans les nœuds.
 

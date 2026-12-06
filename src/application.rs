@@ -17,6 +17,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::depot::Depot;
 use crate::dictee::Dictee;
+use crate::enregistrements::Enregistrements;
 use crate::identite::{Identite, Injoignable};
 use crate::outils::horloge;
 use crate::personnes::{Limite, Personne, Personnes, mois_courant, reprise};
@@ -70,6 +71,7 @@ pub struct Application {
     pub identite: Identite,
     pub tuteur: Tuteur,
     pub dictee: Option<Dictee>,
+    pub enregistrements: Enregistrements,
     pub front: PathBuf,
     repos: Duration,
     seuil: u64,
@@ -94,6 +96,7 @@ impl Application {
             identite: reglages.identite,
             tuteur: reglages.tuteur,
             dictee: reglages.dictee,
+            enregistrements: Enregistrements::ouvrir(&reglages.donnees),
             front: reglages.front,
             repos: reglages.repos,
             seuil: reglages.seuil,

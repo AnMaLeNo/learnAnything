@@ -31,6 +31,15 @@ pub struct Dictee {
     pub mode: String,
 }
 
+/// Ce que Gemini a rendu pour un enregistrement.
+pub struct Transcription {
+    pub texte: String,
+    /// La durée qu'il dit avoir écoutée, en secondes ; `None` s'il ne la donne pas.
+    pub secondes: Option<f64>,
+    /// Sa réponse entière, pour le journal des dictées.
+    pub reponse: Value,
+}
+
 /// La transcription n'a pas abouti ; le message est fait pour être montré.
 #[derive(Debug)]
 pub struct Echec(pub String);
@@ -50,8 +59,8 @@ pub fn genre_connu(genre: &str) -> Option<&'static str> {
 }
 
 impl Dictee {
-    /// Le corps de la demande de transcription. `vocabulaire` : des termes attendus (les titres des nœuds).
-    pub fn requete(&self, audio: &[u8], genre: &str, vocabulaire: &[String]) -> Value {
+    /// Ce qu'on demande à Gemini avec l'enregistrement. `vocabulaire` : des termes attendus (les titres des nœuds).
+    pub fn reglages(&self, vocabulaire: &[String]) -> Value {
         let mut reglages = json!({ "mode": self.mode });
         if !self.langue.is_empty() {
             reglages["language_codes"] = json!([self.langue]);
@@ -65,15 +74,20 @@ impl Dictee {
         if !termes.is_empty() {
             reglages["custom_vocabulary"] = json!(termes[termes.len().saturating_sub(VOCABULAIRE_MAX)..]);
         }
+        reglages
+    }
+
+    /// Le corps de la demande de transcription.
+    pub fn requete(&self, audio: &[u8], genre: &str, vocabulaire: &[String]) -> Value {
         json!({
             "model": self.modele,
             "input": [{ "type": "audio", "data": base64::engine::general_purpose::STANDARD.encode(audio), "mime_type": genre }],
-            "generation_config": { "transcription_config": reglages },
+            "generation_config": { "transcription_config": self.reglages(vocabulaire) },
         })
     }
 
-    /// Rend le texte dit dans l'enregistrement, et sa durée en secondes (`None` si Gemini ne la donne pas).
-    pub async fn transcrire(&self, audio: &[u8], genre: &str, vocabulaire: &[String]) -> Result<(String, Option<f64>), Echec> {
+    /// Fait transcrire un enregistrement.
+    pub async fn transcrire(&self, audio: &[u8], genre: &str, vocabulaire: &[String]) -> Result<Transcription, Echec> {
         let reponse = reqwest::Client::new()
             .post(&self.adresse)
             .header("x-goog-api-key", &self.cle)
@@ -91,7 +105,7 @@ impl Dictee {
         if let Some(etat) = corps["status"].as_str().filter(|e| *e != "completed") {
             return Err(Echec(format!("La transcription n'a pas abouti ({etat}).")));
         }
-        Ok((texte_de(&corps), duree_de(&corps)))
+        Ok(Transcription { texte: texte_de(&corps), secondes: duree_de(&corps), reponse: corps })
     }
 }
 

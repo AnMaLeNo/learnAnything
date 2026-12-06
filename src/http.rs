@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -47,6 +47,7 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::application::{Application, message_dictee, message_limite};
 use crate::depot::Introuvable;
+use crate::outils::maintenant;
 use crate::dictee::{self, genre_connu};
 use crate::personnes::{Limite, Personne};
 use crate::tour::{Suite, Tour};
@@ -282,19 +283,41 @@ async fn dicter(
         return Ok(erreur(StatusCode::BAD_REQUEST, "L'enregistrement est vide."));
     }
     let titres: Vec<String> = app.depot.noeuds(&identifiant).iter().filter_map(|n| n["titre"].as_str().map(str::to_string)).collect();
-    let (texte, secondes) = match dictee.transcrire(&audio, genre, &titres).await {
+    // Tout est gardé (`enregistrements.rs`) : ce que le micro a capté, ce qu'on demande à Gemini, ce qu'il répond.
+    let mesuree = entetes.get("x-duree").and_then(|d| d.to_str().ok()).and_then(|d| d.parse::<f64>().ok()).filter(|d| d.is_finite());
+    let mut trace = json!({
+        "le": maintenant(),
+        "personne": moi.id,
+        "parcours": identifiant,
+        "audio": app.enregistrements.garder(&audio, genre).await,
+        "genre": genre,
+        "octets": audio.len(),
+        "duree_navigateur": mesuree,
+        "demande": { "model": dictee.modele, "transcription_config": dictee.reglages(&titres) },
+    });
+    let depart = Instant::now();
+    let transcrit = dictee.transcrire(&audio, genre, &titres).await;
+    trace["delai"] = json!((depart.elapsed().as_secs_f64() * 1000.0).round() / 1000.0);
+    let transcrit = match transcrit {
         Ok(transcrit) => transcrit,
-        Err(echec) => return Ok(erreur(StatusCode::BAD_GATEWAY, echec.0)),
+        Err(echec) => {
+            trace["erreur"] = json!(echec.0);
+            app.enregistrements.noter(&trace);
+            return Ok(erreur(StatusCode::BAD_GATEWAY, echec.0));
+        }
     };
-    let secondes = secondes.unwrap_or_else(|| {
+    trace["texte"] = json!(transcrit.texte);
+    trace["secondes"] = json!(transcrit.secondes);
+    trace["reponse"] = transcrit.reponse;
+    app.enregistrements.noter(&trace);
+    let secondes = transcrit.secondes.unwrap_or_else(|| {
         // Gemini n'a pas dit ce qu'il a écouté : à défaut, la durée mesurée par le navigateur.
-        let mesuree = entetes.get("x-duree").and_then(|d| d.to_str().ok()).and_then(|d| d.parse::<f64>().ok());
-        let secondes = mesuree.filter(|d| d.is_finite()).map_or(0.0, |d| d.clamp(0.0, DICTEE_MAX));
+        let secondes = mesuree.map_or(0.0, |d| d.clamp(0.0, DICTEE_MAX));
         eprintln!("dictée : durée non donnée par Gemini, {secondes:.0} s d'après le navigateur");
         secondes
     });
     app.personnes.compter(Some(&moi.id), "dictee", &identifiant, 0.0, secondes);
-    Ok(rendre(StatusCode::OK, json!({ "texte": texte })))
+    Ok(rendre(StatusCode::OK, json!({ "texte": transcrit.texte })))
 }
 
 // ------------------------------------------------------------------ La gestion, pour le propriétaire
