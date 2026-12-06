@@ -8,4 +8,4 @@ Ce qui compte, dans cet ordre :
 - ce qu'elle a montré savoir sans qu'un nœud existe ;
 - les notions de ses autres parcours sur lesquelles le cours s'appuie déjà : leur titre et leur parcours.
 
-Ne répète ni les règles du tuteur, ni l'objectif, ni le point de départ : le tuteur les a sous les yeux à chaque message, et elles peuvent avoir changé depuis. Ne recopie pas les explications des notions apprises : elles sont dans les nœuds, que le tuteur relit avec `lister_noeuds` (et `lister_noeuds_d_un_parcours` pour ceux des autres parcours). Donne seulement leurs titres. Ce cours n'a ni fichier ni code : laisse vides les rubriques qui en parlent.
+Ne répète ni les règles du tuteur, ni l'objectif, ni le point de départ : le tuteur les a sous les yeux à chaque message, et elles peuvent avoir changé depuis. Ne recopie pas les explications des notions apprises : elles sont dans les nœuds, que le tuteur relit avec `lister_noeuds`. Donne seulement leurs titres. Ce cours n'a ni fichier ni code : laisse vides les rubriques qui en parlent.

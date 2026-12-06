@@ -30,10 +30,10 @@ pub fn lire(chemin: &Path) -> Result<Vec<Value>, Refus> {
         .ok_or_else(|| Refus(format!("Le fichier des nœuds est illisible ou abîmé ({}).", chemin.display())))
 }
 
-/// Une liste de nœuds, chacun sous son numéro : ceux que `garde` retient, avec leur explication si `explique`.
-fn liste(entete: String, noeuds: &[Value], garde: impl Fn(usize) -> bool, explique: bool) -> String {
+/// Les titres des nœuds, numérotés, sous `entete` ; avec leur explication si `explique`.
+fn liste(entete: String, noeuds: &[Value], explique: bool) -> String {
     let mut lignes = vec![entete];
-    for (rang, n) in noeuds.iter().enumerate().filter(|(rang, _)| garde(rang + 1)) {
+    for (rang, n) in noeuds.iter().enumerate() {
         lignes.push(format!("{}. {}", rang + 1, n["titre"].as_str().unwrap_or("")));
         if explique {
             lignes.extend([String::new(), n["explication"].as_str().unwrap_or("").to_string(), String::new()]);
@@ -47,23 +47,17 @@ pub fn lister_noeuds(chemin: &Path, avec_explications: bool) -> Result<String, R
     if noeuds.is_empty() {
         return Ok("Aucun nœud pour l'instant : la personne n'a encore appris aucune notion ici.".into());
     }
-    Ok(liste(format!("Notions apprises ({}), dans l'ordre :", noeuds.len()), &noeuds, |_| true, avec_explications))
+    Ok(liste(format!("Notions apprises ({}), dans l'ordre :", noeuds.len()), &noeuds, avec_explications))
 }
 
-/// Les notions apprises dans un autre parcours de la personne, nommé `nom` : leurs titres, ou, avec
-/// `numeros`, l'explication de celles-là seulement.
-pub fn lister_ailleurs(chemin: &Path, nom: &str, numeros: &[u64]) -> Result<String, Refus> {
+/// Les titres des notions apprises dans un autre parcours de la personne, nommé `nom`. Leurs
+/// explications ne se lisent pas d'ici : le titre suffit à savoir qu'une notion est apprise.
+pub fn lister_ailleurs(chemin: &Path, nom: &str) -> Result<String, Refus> {
     let noeuds = lire(chemin)?;
     if noeuds.is_empty() {
         return Ok(format!("La personne n'a encore appris aucune notion dans « {nom} »."));
     }
-    if numeros.is_empty() {
-        return Ok(liste(format!("Notions apprises dans « {nom} » ({}), dans l'ordre :", noeuds.len()), &noeuds, |_| true, false));
-    }
-    if let Some(hors) = numeros.iter().find(|n| **n == 0 || **n > noeuds.len() as u64) {
-        return Err(Refus(format!("Pas de notion numéro {hors} dans « {nom} » : elles vont de 1 à {}.", noeuds.len())));
-    }
-    Ok(liste(format!("Notions apprises dans « {nom} », avec leur explication :"), &noeuds, |rang| numeros.contains(&(rang as u64)), true))
+    Ok(liste(format!("Notions apprises dans « {nom} » ({}), dans l'ordre :", noeuds.len()), &noeuds, false))
 }
 
 pub fn creer_noeud(chemin: &Path, titre: &str, explication: &str) -> Result<String, Refus> {
@@ -105,14 +99,10 @@ mod tests {
         assert!(!liste.contains("Ajouter deux nombres"));
         assert!(lister_noeuds(&chemin, true).unwrap().contains("Ajouter deux nombres"));
 
-        // Lues depuis un autre parcours : les titres, ou l'explication des notions demandées seulement.
-        let ailleurs = lister_ailleurs(&chemin, "Maths", &[]).unwrap();
-        assert!(ailleurs.starts_with("Notions apprises dans « Maths » (2)") && ailleurs.contains("2. Multiplication"));
-        assert!(!ailleurs.contains("Ajouter deux nombres"));
-        let une = lister_ailleurs(&chemin, "Maths", &[2]).unwrap();
-        assert!(une.contains("2. Multiplication\n\nAdditionner plusieurs fois") && !une.contains("Addition\n"));
-        assert!(lister_ailleurs(&chemin, "Maths", &[3]).unwrap_err().0.contains("de 1 à 2"));
-        assert!(lister_ailleurs(&dossier.path().join("rien.json"), "Vide", &[1]).unwrap().contains("aucune notion dans « Vide »"));
+        // Lues depuis un autre parcours : les titres, jamais les explications.
+        let ailleurs = lister_ailleurs(&chemin, "Maths").unwrap();
+        assert_eq!(ailleurs, "Notions apprises dans « Maths » (2), dans l'ordre :\n1. Addition\n2. Multiplication");
+        assert!(lister_ailleurs(&dossier.path().join("rien.json"), "Vide").unwrap().contains("aucune notion dans « Vide »"));
     }
 
     #[test]

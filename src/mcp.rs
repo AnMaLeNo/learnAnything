@@ -2,9 +2,9 @@
 //!
 //! Claude Code le lance pour chaque tour (`learnanything noeuds <dossier du parcours>`) et lui parle
 //! en JSON-RPC, une ligne par message, sur l'entrée et la sortie standard. Il écrit dans les nœuds de
-//! ce parcours, et il lit ceux des autres parcours de la même personne, pour que le tuteur ne lui
-//! réapprenne pas ce qu'elle a appris ailleurs. Le tuteur ne peut rien toucher d'autre : ni les
-//! conversations, ni les parcours de quelqu'un d'autre.
+//! ce parcours, et il lit les titres de ceux des autres parcours de la même personne, pour que le
+//! tuteur ne lui réapprenne pas ce qu'elle a appris ailleurs. Le tuteur ne peut rien toucher d'autre :
+//! ni les conversations, ni les parcours de quelqu'un d'autre.
 
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -56,18 +56,13 @@ fn outils() -> Value {
         },
         {
             "name": "lister_noeuds_d_un_parcours",
-            "description": "Rend les titres des notions que la personne a apprises dans un autre de ses parcours, dans l'ordre et numérotés. Avec numeros, rend à la place l'explication enregistrée pour ces notions-là, pour reprendre les mêmes mots et la même notation.",
+            "description": "Rend les titres des notions que la personne a apprises dans un autre de ses parcours, dans l'ordre.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "parcours": {
                         "type": "string",
                         "description": "L'identifiant du parcours, tel que lister_parcours le donne."
-                    },
-                    "numeros": {
-                        "type": "array",
-                        "items": { "type": "integer", "minimum": 1 },
-                        "description": "Les numéros des notions dont tu veux l'explication."
                     }
                 },
                 "required": ["parcours"],
@@ -105,14 +100,13 @@ fn lister_parcours(dossier: &Path) -> String {
     lignes.join("\n")
 }
 
-fn lister_noeuds_d_un_parcours(dossier: &Path, identifiant: &str, numeros: &Value) -> Result<String, Refus> {
+fn lister_noeuds_d_un_parcours(dossier: &Path, identifiant: &str) -> Result<String, Refus> {
     let autres = ailleurs(dossier);
     let Some(parcours) = autres.iter().find(|p| p["id"] == json!(identifiant)) else {
         return Err(Refus(format!("Pas d'autre parcours « {identifiant} » pour cette personne : lister_parcours donne leurs identifiants.")));
     };
-    let numeros: Vec<u64> = numeros.as_array().into_iter().flatten().map(|n| n.as_u64().unwrap_or(0)).collect();
     let voisin = dossier.with_file_name(identifiant).join("noeuds.json");
-    lister_ailleurs(&voisin, parcours["nom"].as_str().unwrap_or(identifiant), &numeros)
+    lister_ailleurs(&voisin, parcours["nom"].as_str().unwrap_or(identifiant))
 }
 
 fn appeler(dossier: &Path, nom: &str, arguments: &Value) -> Result<String, Refus> {
@@ -125,7 +119,7 @@ fn appeler(dossier: &Path, nom: &str, arguments: &Value) -> Result<String, Refus
             arguments["explication"].as_str().unwrap_or(""),
         ),
         "lister_parcours" => Ok(lister_parcours(dossier)),
-        "lister_noeuds_d_un_parcours" => lister_noeuds_d_un_parcours(dossier, arguments["parcours"].as_str().unwrap_or(""), &arguments["numeros"]),
+        "lister_noeuds_d_un_parcours" => lister_noeuds_d_un_parcours(dossier, arguments["parcours"].as_str().unwrap_or("")),
         _ => Err(Refus(format!("Outil inconnu : {nom}"))),
     }
 }

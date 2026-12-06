@@ -84,13 +84,13 @@ fn le_tuteur_lit_les_autres_parcours_de_la_personne_et_d_elle_seule() {
         &[
             appel(1, "lister_parcours", json!({})),
             appel(2, "lister_noeuds_d_un_parcours", json!({ "parcours": "maths" })),
-            appel(3, "lister_noeuds_d_un_parcours", json!({ "parcours": "maths", "numeros": [2] })),
+            appel(3, "lister_noeuds_d_un_parcours", json!({ "parcours": "maths", "numeros": [2], "avec_explications": true })),
             appel(4, "lister_noeuds_d_un_parcours", json!({ "parcours": "piano" })),
             appel(5, "lister_noeuds_d_un_parcours", json!({ "parcours": "secret" })),
             appel(6, "lister_noeuds_d_un_parcours", json!({ "parcours": "ancien" })),
             appel(7, "lister_noeuds_d_un_parcours", json!({ "parcours": "chimie" })),
             appel(8, "lister_noeuds_d_un_parcours", json!({ "parcours": "../maths" })),
-            appel(9, "lister_noeuds_d_un_parcours", json!({ "parcours": "maths", "numeros": [5] })),
+            appel(9, "lister_noeuds_d_un_parcours", json!({})),
             appel(10, "creer_noeud", json!({ "titre": "Addition", "explication": "Revue ici." })),
         ],
     );
@@ -100,9 +100,10 @@ fn le_tuteur_lit_les_autres_parcours_de_la_personne_et_d_elle_seule() {
     assert!(parcours.contains("- « Piano » (identifiant : piano) : 0 notions apprises."));
     assert!(parcours.lines().all(|l| l.chars().count() < 400) && parcours.contains("…"));
     assert!(!parcours.contains("Secret") && !parcours.contains("Ancien") && !parcours.contains("Chimie"));
-    // Les titres d'abord ; l'explication seulement pour les notions demandées.
-    assert_eq!(texte(&reponses[1]), "Notions apprises dans « Maths » (2), dans l'ordre :\n1. Addition\n2. Multiplication");
-    assert!(texte(&reponses[2]).contains("2. Multiplication\n\nAdditionner plusieurs fois.") && !texte(&reponses[2]).contains("Ajouter deux nombres"));
+    // Les titres seulement : rien ne fait rendre une explication d'un autre parcours.
+    for titres in &reponses[1..3] {
+        assert_eq!(texte(titres), "Notions apprises dans « Maths » (2), dans l'ordre :\n1. Addition\n2. Multiplication");
+    }
     assert!(texte(&reponses[3]).contains("aucune notion dans « Piano »"));
     for refusee in &reponses[4..9] {
         assert_eq!(refusee["result"]["isError"], true, "{refusee}");
