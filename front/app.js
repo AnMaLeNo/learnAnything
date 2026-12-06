@@ -8,6 +8,8 @@ let courant = null; // identifiant du parcours ouvert
 let noeuds = []; // ses nœuds
 let occupe = false; // le tuteur est en train de répondre
 let bloquee = false; // la personne a atteint sa limite du mois : elle relit, mais n'envoie plus rien
+let envoiApresDictee = false; // « Envoyer » a été demandé pendant une dictée : le message part dès qu'elle est transcrite
+const majEnvoyer = () => { $("envoyer").disabled = occupe || bloquee || envoiApresDictee; };
 
 // ---------------------------------------------------------------- Markdown
 
@@ -232,7 +234,7 @@ function afficherMessage(m) {
 
 function attendre(oui) {
   occupe = oui;
-  $("envoyer").disabled = oui || bloquee;
+  majEnvoyer();
   const actuelle = fil.querySelector(".attente");
   if (oui && !actuelle) {
     const div = document.createElement("div");
@@ -350,7 +352,7 @@ async function lireCompte() {
   bloquee = moi.bloquee;
   $("limite").hidden = !bloquee;
   $("limite").textContent = moi.message || "";
-  $("envoyer").disabled = occupe || bloquee;
+  majEnvoyer();
   micro.hidden = bloquee || !moi.dictee || !navigator.mediaDevices || !window.MediaRecorder;
   // Seul sur sa machine, sans portier, il n'y a ni compte à montrer ni gestion à faire.
   $("moi").hidden = !moi.deconnexion;
@@ -407,20 +409,25 @@ for (const bouton of document.querySelectorAll("#onglets button")) {
 const saisie = $("texte");
 const ajuster = () => { saisie.style.height = "auto"; saisie.style.height = saisie.scrollHeight + 2 + "px"; };
 saisie.addEventListener("input", ajuster);
-saisie.addEventListener("keydown", (e) => {
-  // Entrée envoie au clavier ; sur un écran tactile, elle va à la ligne et c'est le bouton qui envoie.
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !matchMedia("(pointer: coarse)").matches) {
-    e.preventDefault();
-    $("saisie").requestSubmit();
-  }
-});
-$("saisie").addEventListener("submit", (e) => {
-  e.preventDefault();
+// Entrée va toujours à la ligne : seul le bouton envoie, pour qu'un message ne parte pas par réflexe.
+function envoyerSaisie() {
   const texte = saisie.value.trim();
   if (!texte || occupe || bloquee || !courant) return;
   saisie.value = "";
   ajuster();
   envoyer(texte);
+}
+$("saisie").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (occupe || bloquee || !courant) return;
+  // Pendant une dictée, « Envoyer » arrête le micro, attend la transcription, puis envoie le tout.
+  if (prise || micro.dataset.etat === "transcrit") {
+    envoiApresDictee = true;
+    majEnvoyer();
+    if (prise) prise.enregistreur.stop();
+    return;
+  }
+  envoyerSaisie();
 });
 
 // ------------------------------------------------------------------ Dictée
@@ -472,7 +479,7 @@ async function commencerDictee() {
     if (s >= DICTEE_MAX) {
       // Ce qui a été dit jusque-là est transcrit, comme après un clic.
       noteDictee("Le micro s'est arrêté tout seul au bout de 10 minutes.");
-      return enregistreur.stop();
+      return enregistreur.stop(); // transcrit, mais pas envoyé : personne ne l'a demandé
     }
     etatMicro("ecoute", `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`);
   }, 500);
@@ -482,31 +489,40 @@ async function commencerDictee() {
 }
 
 async function transcrireDictee(audio, duree) {
-  if (!audio.size || !courant) return etatMicro("repos");
-  etatMicro("transcrit");
-  try {
-    const reponse = await fetch(`api/parcours/${courant}/transcription`, {
-      method: "POST",
-      headers: { "Content-Type": audio.type, "X-Duree": duree.toFixed(1) },
-      body: audio,
-    });
-    const donnees = await reponse.json();
-    if (reponse.status === 429) noteDictee(donnees.erreur); // une limite du mois est atteinte
-    else {
-      if (!reponse.ok) throw new Error(donnees.erreur || `Erreur ${reponse.status}`);
-      const dit = (donnees.texte || "").trim();
-      if (!dit) noteDictee("Je n'ai rien entendu.");
+  let transcrite = !audio.size; // un enregistrement vide n'a rien à transcrire
+  if (audio.size && courant) {
+    etatMicro("transcrit");
+    try {
+      const reponse = await fetch(`api/parcours/${courant}/transcription`, {
+        method: "POST",
+        headers: { "Content-Type": audio.type, "X-Duree": duree.toFixed(1) },
+        body: audio,
+      });
+      const donnees = await reponse.json();
+      if (reponse.status === 429) noteDictee(donnees.erreur); // une limite du mois est atteinte
       else {
-        const avant = saisie.value.trimEnd();
-        saisie.value = avant ? `${avant} ${dit}` : dit;
-        ajuster();
-        if (!matchMedia("(pointer: coarse)").matches) saisie.focus();
+        if (!reponse.ok) throw new Error(donnees.erreur || `Erreur ${reponse.status}`);
+        transcrite = true;
+        const dit = (donnees.texte || "").trim();
+        if (!dit) noteDictee("Je n'ai rien entendu.");
+        else {
+          const avant = saisie.value.trimEnd();
+          saisie.value = avant ? `${avant} ${dit}` : dit;
+          ajuster();
+          if (!matchMedia("(pointer: coarse)").matches) saisie.focus();
+        }
       }
+    } catch (e) {
+      noteDictee(`La transcription a échoué : ${e.message}`);
     }
-  } catch (e) {
-    noteDictee(`La transcription a échoué : ${e.message}`);
   }
   etatMicro("repos");
+  // « Envoyer » avait été demandé pendant la dictée : le message part maintenant. Si la transcription
+  // a échoué, il reste dans la zone de saisie : ce qui a été dit ne doit pas se perdre sans qu'on le voie.
+  const envoyerMaintenant = envoiApresDictee && transcrite;
+  envoiApresDictee = false;
+  majEnvoyer();
+  if (envoyerMaintenant) envoyerSaisie();
   lireCompte().catch(() => {}); // cette dictée a pu finir les minutes du mois
 }
 
