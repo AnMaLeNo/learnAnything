@@ -6,7 +6,6 @@ services:
   learnanything:
     build: .
     restart: unless-stopped
-    stop_signal: SIGINT        # le back s'arrête tout de suite à ce signal ; il ignore le SIGTERM par défaut
     env_file:
       - path: .env
         required: false

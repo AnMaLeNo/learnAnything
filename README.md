@@ -9,33 +9,40 @@ Quand on peine à apprendre quelque chose, c'est presque toujours qu'une explica
 On crée un **parcours** : un objectif (une offre de stage entière, par exemple) et un point de départ (« les additions et les multiplications »). Un tuteur choisit alors la prochaine notion, l'explique, pose une petite question, et quand elle est comprise l'enregistre comme un **nœud** : un titre et l'explication donnée. Les nœuds se relisent d'un clic, depuis leur liste ou depuis leur nom dans la discussion.
 
 ```
-front/            la page : discussion, nœuds, formulaire d'un nouveau parcours, micro ;
-                  et la page de gestion du propriétaire (gestion.html)
-back/
-  serveur.py      le serveur HTTP : sert le front, tient les parcours, diffuse les réponses
-  identite.py     qui est là : demandé à portier, qui garde la porte
-  personnes.py    les personnes, ce qu'elles consomment, leurs limites par mois
-  parcours.py     les parcours sur le disque, chacun à une personne
-  tuteur.py       lance le tuteur pour chaque message
-  transcription.py   la dictée : fait transcrire un enregistrement par Gemini
-tuteur/           ce qu'on injecte au tuteur, et rien d'autre
+src/              le back, en Rust : un seul programme
+  main.rs         l'entrée : le serveur, et les deux services qu'il rend lui-même au tuteur
+  http.rs         ce qu'il répond au navigateur : le front, l'API, la réponse au fil de l'eau
+  application.rs  l'appli en marche : les tours de conversation, le compactage au repos
+  tour.rs         une réponse en cours, ses événements numérotés
+  tuteur.rs       lance le tuteur pour chaque message et lit ce qu'il dit
+  identite.rs     qui est là : demandé à portier, qui garde la porte
+  personnes.rs    les personnes, ce qu'elles consomment, leurs limites par mois
+  depot.rs        les parcours sur le disque, chacun à une personne
+  noeuds.rs       les nœuds d'un parcours
+  mcp.rs          le seul outil du tuteur : un serveur MCP (lister_noeuds, creer_noeud)
+  dictee.rs       fait transcrire un enregistrement par Gemini
+front/            la page, en TypeScript, assemblée par Vite
+  index.html      l'appli : discussion, nœuds, formulaire d'un nouveau parcours, micro
+  gestion.html    la page de gestion du propriétaire
+  src/            app.ts (l'entrée), discussion.ts, dictee.ts, noeuds.ts, markdown.ts, api.ts, gestion.ts
+tuteur/           ce qu'on injecte au tuteur, et rien d'autre (compilé dans le programme)
   REGLES.md       ses consignes
   RESUME.md       la consigne suivie quand sa session est résumée
-  noeuds.py       son seul outil : un serveur MCP (lister_noeuds, creer_noeud)
+tests/            le serveur de bout en bout, avec un faux Claude, un faux portier et un faux Gemini
 ```
 
-Le tuteur est un Claude Code sans écran (`claude -p`), lancé par le back à chaque message et qui reprend la session du parcours (`--resume`). Il est isolé de la machine où il tourne : son prompt système est remplacé par `REGLES.md` suivi de l'objectif et du point de départ, il n'a aucun outil intégré (ni fichiers, ni commandes, ni web), aucun réglage ni `CLAUDE.md`, aucune compétence, et un seul serveur MCP, `noeuds.py`, branché sur les nœuds du parcours. Seule sa connexion au compte Claude vient d'ailleurs : de la machine quand on lance le back à la main, d'un jeton quand il tourne en conteneur.
+Le tuteur est un Claude Code sans écran (`claude -p`), lancé par le back à chaque message et qui reprend la session du parcours (`--resume`). Il est isolé de la machine où il tourne : son prompt système est remplacé par `REGLES.md` suivi de l'objectif et du point de départ, il n'a aucun outil intégré (ni fichiers, ni commandes, ni web), aucun réglage ni `CLAUDE.md`, aucune compétence, et un seul serveur MCP, servi par le back lui-même (`learnanything noeuds <fichier>`) et branché sur les nœuds du parcours. Seule sa connexion au compte Claude vient d'ailleurs : de la machine quand on lance le back à la main, d'un jeton quand il tourne en conteneur.
 
 ### Ce que coûte la session
 
 Toute la conversation d'un parcours tient dans une session, relue à chaque message. Tant qu'on y revient dans l'heure, Claude la relit depuis son cache, presque pour rien ; après une heure, elle est réécrite en entier, au prix fort. Pour qu'elle ne grossisse pas sans fin, elle est compactée : Claude Code la remplace par un résumé, en gardant les derniers messages tels quels.
 
-- À 150 000 jetons, Claude Code la compacte de lui-même, au début d'une réponse (`COMPACTAGE` dans `back/tuteur.py`).
-- Quand un parcours reste 45 minutes sans message et que sa session dépasse 100 000 jetons, le back la fait compacter pendant qu'elle est encore en cache (`REPOS` dans `back/serveur.py`, `COMPACTAGE_AU_REPOS` dans `back/tuteur.py`). Un message envoyé pendant ce résumé passe juste après.
+- À 150 000 jetons, Claude Code la compacte de lui-même, au début d'une réponse (`COMPACTAGE` dans `src/tuteur.rs`).
+- Quand un parcours reste 45 minutes sans message et que sa session dépasse 100 000 jetons, le back la fait compacter pendant qu'elle est encore en cache (`REPOS` dans `src/application.rs`, `COMPACTAGE_AU_REPOS` dans `src/tuteur.rs`). Un message envoyé pendant ce résumé passe juste après.
 
 Les règles, l'objectif et le point de départ ne sont jamais résumés : c'est le prompt système, renvoyé entier à chaque message. Le résumé suit `tuteur/RESUME.md`. La discussion affichée et les nœuds sont tenus par le back : un compactage n'y touche pas. La taille de la session se lit dans `parcours.json` (`contexte`).
 
-Rien à installer : le back n'emploie que la bibliothèque standard de Python (3.10 ou plus), le front est du JavaScript sans outil de build. Il faut Claude Code, connecté (ou l'image, qui l'apporte : voir « En conteneur »).
+Le back est en Rust (axum, tokio), le front en TypeScript sans framework, assemblé par Vite ; les formules sont affichées par KaTeX. Il faut Claude Code, connecté (ou l'image, qui l'apporte : voir « En conteneur »).
 
 ### La réponse au fil de l'eau
 
@@ -69,11 +76,15 @@ Il faut une clé d'API Gemini dans `APPRENDRE_GEMINI_CLE` ; sans elle, le bouton
 ## Lancer en local
 
 ```
-python3 back/serveur.py          # http://127.0.0.1:8420, données dans ./donnees
-python3 -m unittest discover tests
+(cd front && npm ci && npm run build)   # le front, dans front/dist
+cargo run                               # http://127.0.0.1:8420, données dans ./donnees
+cargo test                              # les tests : ils n'appellent ni Claude ni Gemini
+(cd front && npm run verifier)          # les types du front
 ```
 
-Réglages, par l'environnement : `APPRENDRE_DONNEES`, `APPRENDRE_ECOUTE`, `APPRENDRE_PORT`, `APPRENDRE_CLAUDE` (le binaire de Claude Code), `APPRENDRE_MODELE` (défaut `opus`), `APPRENDRE_EFFORT`. Pour les comptes : `APPRENDRE_PORTIER` (le socket de l'API locale de portier) et `APPRENDRE_HOTE` (le nom d'hôte de l'appli, tel que portier la connaît). Pour la dictée : `APPRENDRE_GEMINI_CLE`, et au besoin `APPRENDRE_TRANSCRIPTION_MODELE`, `APPRENDRE_TRANSCRIPTION_LANGUE` (défaut `fr-FR`), `APPRENDRE_TRANSCRIPTION_MODE` (`smart`, sans les hésitations, ou `verbatim`).
+Pour travailler sur le front, `npm run dev` (dans `front/`) le sert avec rechargement à chaud et passe l'API au back lancé à côté.
+
+Réglages, par l'environnement : `APPRENDRE_DONNEES`, `APPRENDRE_FRONT` (le front assemblé, défaut `front/dist`), `APPRENDRE_ECOUTE`, `APPRENDRE_PORT`, `APPRENDRE_CLAUDE` (le binaire de Claude Code), `APPRENDRE_MODELE` (défaut `opus`), `APPRENDRE_EFFORT`. Pour les comptes : `APPRENDRE_PORTIER` (le socket de l'API locale de portier) et `APPRENDRE_HOTE` (le nom d'hôte de l'appli, tel que portier la connaît). Pour la dictée : `APPRENDRE_GEMINI_CLE`, et au besoin `APPRENDRE_TRANSCRIPTION_MODELE`, `APPRENDRE_TRANSCRIPTION_LANGUE` (défaut `fr-FR`), `APPRENDRE_TRANSCRIPTION_MODE` (`smart`, sans les hésitations, ou `verbatim`).
 
 ## Les données
 
@@ -83,7 +94,7 @@ Sous `<données>/parcours/<id>/` : `parcours.json` (nom, objectif, départ, la p
 
 ## En conteneur
 
-L'image (`Dockerfile`) contient le back et le Claude Code qu'il lance pour le tuteur, à une version fixée (`CLAUDE_CODE`). Elle ne dépend d'aucun Claude installé sur la machine, et le tuteur ne voit de celle-ci que ce qu'on monte dans le conteneur :
+L'image (`Dockerfile`) assemble le front, compile le back, et contient le Claude Code qu'il lance pour le tuteur, à une version fixée (`CLAUDE_CODE`). Elle ne dépend d'aucun Claude installé sur la machine, et le tuteur ne voit de celle-ci que ce qu'on monte dans le conteneur :
 
 - `/donnees` : les parcours, les personnes, les dépenses ;
 - `/claude` : ce que Claude Code garde, dont les sessions des tuteurs (`CLAUDE_CONFIG_DIR`).

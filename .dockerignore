@@ -1,6 +1,8 @@
 .git
 donnees
+target
 tests
 deploy
-**/__pycache__
 .env
+front/node_modules
+front/dist

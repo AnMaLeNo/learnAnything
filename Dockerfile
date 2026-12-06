@@ -1,8 +1,24 @@
-# learnAnything dans un conteneur : le back, et le Claude Code qu'il lance pour le tuteur.
+# learnAnything dans un conteneur : le back, le front, et le Claude Code que le back lance pour le tuteur.
 # L'image ne dépend d'aucun Claude installé sur la machine : sa version est fixée ici, et il se
 # connecte par un jeton donné dans l'environnement (CLAUDE_CODE_OAUTH_TOKEN, voir le README).
-FROM python:3.13-slim
 
+# Le front : TypeScript, assemblé par Vite.
+FROM node:22-bookworm-slim AS front
+WORKDIR /front
+COPY front/package.json front/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY front ./
+RUN npm run build
+
+# Le back : un seul programme, qui sert aussi les nœuds au tuteur.
+FROM rust:1-bookworm AS back
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY src src
+COPY tuteur tuteur
+RUN cargo build --release --locked
+
+FROM debian:bookworm-slim
 ARG CLAUDE_CODE=2.1.337
 
 # /donnees : les parcours, les personnes, les dépenses. /claude : ce que Claude Code garde (ses sessions).
@@ -17,19 +33,16 @@ USER apprendre
 RUN curl -fsSL https://claude.ai/install.sh | bash -s -- "$CLAUDE_CODE" \
     && /home/apprendre/.local/bin/claude --version
 
-COPY back /app/back
-COPY front /app/front
-COPY tuteur /app/tuteur
+COPY --from=back /src/target/release/learnanything /usr/local/bin/learnanything
+COPY --from=front /front/dist /app/front
 
 ENV PATH=/home/apprendre/.local/bin:$PATH \
     APPRENDRE_DONNEES=/donnees \
+    APPRENDRE_FRONT=/app/front \
     APPRENDRE_ECOUTE=0.0.0.0 \
     APPRENDRE_PORT=8420 \
     CLAUDE_CONFIG_DIR=/claude \
-    DISABLE_AUTOUPDATER=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
-WORKDIR /app
+    DISABLE_AUTOUPDATER=1
 EXPOSE 8420
 VOLUME ["/donnees", "/claude"]
-CMD ["python3", "back/serveur.py"]
+CMD ["learnanything"]

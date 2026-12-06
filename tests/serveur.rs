@@ -522,6 +522,46 @@ async fn les_parcours_d_avant_les_comptes_reviennent_au_proprietaire() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn les_donnees_deja_la_sont_reprises_telles_quelles() {
+    // Ce que le disque porte après des semaines d'usage : le serveur le relit sans rien y changer.
+    let mut banc = Banc::ouvrir(Choix::default()).await;
+    let donnees = banc.dossier.path().join("donnees");
+    let mois = learnanything::personnes::mois_courant();
+    std::fs::write(
+        donnees.join("personnes.json"),
+        json!({ "limite": 20.0, "limite_dictee": 30.0, "personnes": {
+            "aaaa1111": { "email": "antoine@exemple.com", "arrivee_le": "2026-12-05T21:55:01+00:00", "proprietaire": true },
+            "bbbb2222": { "email": "alice@exemple.com", "arrivee_le": "2026-12-06T10:00:00+00:00", "proprietaire": false, "limite": 8.0 },
+        } }).to_string(),
+    )
+    .unwrap();
+    let depense = |quoi: &str, unite: &str, combien: f64, mois: &str| json!({ "le": "2026-12-06T10:05:00+00:00", "mois": mois, "personne": "bbbb2222", "parcours": "stage", "quoi": quoi, unite: combien }).to_string();
+    let journal = [depense("tuteur", "dollars", 6.0, &mois), depense("dictee", "secondes", 90.0, &mois), depense("tuteur", "dollars", 99.0, "2020-01"), "une ligne abîmée".to_string()];
+    std::fs::write(donnees.join("consommation.jsonl"), journal.join("\n") + "\n").unwrap();
+    let stage = donnees.join("parcours/stage");
+    std::fs::create_dir_all(&stage).unwrap();
+    let meta = json!({ "nom": "Stage", "objectif": "Décrocher le stage.", "depart": "Les additions.", "personne": "bbbb2222", "cree_le": "2026-12-06T10:00:00+00:00", "session": "s9", "contexte": 19000, "dernier_tour": 1.0 });
+    std::fs::write(stage.join("parcours.json"), serde_json::to_string_pretty(&meta).unwrap()).unwrap();
+    std::fs::write(stage.join("noeuds.json"), json!({ "version": 1, "noeuds": [{ "id": 1, "titre": "Addition", "explication": "Ajouter.", "cree_le": "2026-12-06T10:01:00+00:00" }] }).to_string()).unwrap();
+    let messages = [json!({ "role": "eleve", "texte": "Commençons.", "le": "x" }), json!({ "role": "tuteur", "texte": "L'addition.", "le": "x" }), json!({ "role": "outil", "outil": "creer_noeud", "entree": { "titre": "Addition" }, "le": "x" })];
+    std::fs::write(stage.join("messages.jsonl"), messages.iter().map(|m| format!("{m}\n")).collect::<String>()).unwrap();
+    std::fs::write(stage.join("cout.json"), json!({ "session": "s9", "dollars": 0.5 }).to_string()).unwrap();
+    banc.demarrer(Choix::default()).await;
+
+    let etat = banc.lire("/api/parcours/stage", "alice").await;
+    assert_eq!((etat["messages"].as_array().unwrap().len(), &etat["noeuds"][0]["titre"], &etat["objectif"]), (3, &json!("Addition"), &json!("Décrocher le stage.")));
+    assert_eq!(banc.lire("/api/parcours", "antoine").await, json!({ "parcours": [] }));
+    let gestion = banc.lire("/api/gestion", "antoine").await;
+    assert_eq!((&gestion["limite"], &gestion["limite_dictee"]), (&json!(20.0), &json!(30.0)));
+    let alice = &gestion["personnes"][1];
+    assert_eq!((&alice["id"], &alice["dollars"], &alice["minutes"], &alice["limite"], &alice["bloquee"], &alice["parcours"]), (&json!("bbbb2222"), &json!(6.0), &json!(1.5), &json!(8.0), &json!(false), &json!(1)));
+    // Le tuteur reprend sa session, et le tour suivant ne compte que sa part.
+    banc.parler("stage", "suite", "alice").await;
+    assert_eq!(std::fs::read_to_string(stage.join("appels.log")).unwrap(), "s9|suite\n");
+    assert_eq!(banc.app.personnes.dollars("bbbb2222"), 6.25);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reprendre_le_fil_d_une_reponse() {
     let banc = Banc::ouvrir(Choix::default()).await;
     let identifiant = banc.creer("alice").await;
