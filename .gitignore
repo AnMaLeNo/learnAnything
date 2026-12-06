@@ -1,3 +1,6 @@
 __pycache__/
 donnees/
 .env
+target/
+node_modules/
+front/dist/

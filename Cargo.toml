@@ -1,0 +1,24 @@
+[package]
+name = "learnanything"
+version = "0.1.0"
+edition = "2024"
+description = "Apprendre n'importe quoi en partant de presque zéro : un tuteur enseigne une notion à la fois"
+publish = false
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "time", "io-util", "signal", "sync", "fs"] }
+tokio-stream = "0.1"
+serde_json = { version = "1", features = ["preserve_order"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+unicode-normalization = "0.1"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.9"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true
