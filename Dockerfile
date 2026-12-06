@@ -16,6 +16,8 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src src
 COPY tuteur tuteur
+# Sur une petite machine qui sert en même temps, on peut laisser des cœurs libres : --build-arg CARGO_BUILD_JOBS=2.
+ARG CARGO_BUILD_JOBS
 RUN cargo build --release --locked
 
 FROM debian:bookworm-slim
