@@ -12,14 +12,31 @@ export const majEnvoyer = (): void => {
   $<HTMLButtonElement>("envoyer").disabled = etat.occupe || etat.bloquee || etat.envoiApresDictee;
 };
 
-/** Vrai quand la discussion montre sa fin, ou presque. */
-export const presDuBas = (): boolean => fil.scrollHeight - fil.scrollTop - fil.clientHeight < 120;
+/** Ce qu'il reste de la discussion sous ce qu'elle montre. */
+const reste = (): number => fil.scrollHeight - fil.scrollTop - fil.clientHeight;
+const PRES = 120; // en dessous, la discussion est tenue pour être à sa fin
+const presDuBas = (): boolean => reste() < PRES;
 
-// Quand la discussion change de hauteur (le clavier s'ouvre, la saisie grandit), elle reste en bas
-// si elle y était : le dernier message ne passe pas sous le clavier.
-let enBas = true;
-fil.addEventListener("scroll", () => { enBas = presDuBas(); });
-new ResizeObserver(() => { if (enBas) fil.scrollTop = fil.scrollHeight; }).observe(fil);
+// Quand la discussion change de hauteur (le clavier s'ouvre, la saisie grandit), elle garde sa
+// distance à sa fin si elle en était près : le dernier message ne passe pas sous le clavier.
+let hauteur = fil.clientHeight;
+new ResizeObserver(() => {
+  const avant = reste() - (hauteur - fil.clientHeight); // sa distance à la fin avant de changer de hauteur
+  hauteur = fil.clientHeight;
+  if (avant < PRES) fil.scrollTop = fil.scrollHeight - fil.clientHeight - Math.max(0, avant);
+}).observe(fil);
+
+/**
+ * Fait un changement qui touche à la hauteur de la discussion sans qu'elle perde sa place : près de
+ * sa fin, elle en garde sa distance ; plus haut, elle ne bouge pas.
+ */
+export function sansBouger(changer: () => void): void {
+  const haut = fil.scrollTop;
+  const bas = reste();
+  changer();
+  fil.scrollTop = bas < PRES ? fil.scrollHeight - fil.clientHeight - bas : haut;
+  hauteur = fil.clientHeight;
+}
 
 function poser<T extends HTMLElement>(element: T): T {
   const suivre = presDuBas();

@@ -4,7 +4,7 @@ import "katex/dist/katex.min.css";
 
 import { type Resume, api } from "./api";
 import { arreterLeMicro, brancherDictee, dicteeEnCours } from "./dictee";
-import { envoyer, lireCompte, majEnvoyer, montrer, ouvrir, presDuBas } from "./discussion";
+import { envoyer, lireCompte, majEnvoyer, montrer, ouvrir, sansBouger } from "./discussion";
 import { $, tactile } from "./dom";
 import { brancherEcran } from "./ecran";
 import { etat } from "./etat";
@@ -69,16 +69,11 @@ $("creation").addEventListener("submit", async (e) => {
 // ------------------------------------------------------------------ La saisie
 
 // Mesurer la saisie la replie un instant sur une ligne : la discussion s'allonge puis raccourcit, et
-// des navigateurs y perdent sa position (elle glisse sous la saisie à chaque frappe). On la lui
-// rend : en bas si elle y était, sinon là où la personne l'avait remontée.
-const fil = $("fil");
-const ajuster = (): void => {
-  const haut = fil.scrollTop;
-  const enBas = presDuBas();
+// Safari y perd sa position (à chaque frappe, sa fin glissait sous la saisie). D'où « sans bouger ».
+const ajuster = (): void => sansBouger(() => {
   saisie.style.height = "auto";
   saisie.style.height = saisie.scrollHeight + 2 + "px";
-  fil.scrollTop = enBas ? fil.scrollHeight : haut;
-};
+});
 saisie.addEventListener("input", ajuster);
 
 // Entrée va toujours à la ligne : seul le bouton envoie, pour qu'un message ne parte pas par réflexe.
