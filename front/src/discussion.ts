@@ -12,7 +12,8 @@ export const majEnvoyer = (): void => {
   $<HTMLButtonElement>("envoyer").disabled = etat.occupe || etat.bloquee || etat.envoiApresDictee;
 };
 
-const presDuBas = (): boolean => fil.scrollHeight - fil.scrollTop - fil.clientHeight < 120;
+/** Vrai quand la discussion montre sa fin, ou presque. */
+export const presDuBas = (): boolean => fil.scrollHeight - fil.scrollTop - fil.clientHeight < 120;
 
 // Quand la discussion change de hauteur (le clavier s'ouvre, la saisie grandit), elle reste en bas
 // si elle y était : le dernier message ne passe pas sous le clavier.
