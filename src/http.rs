@@ -302,14 +302,20 @@ async fn dicter(
     let transcrit = match transcrit {
         Ok(transcrit) => transcrit,
         Err(echec) => {
-            trace["erreur"] = json!(echec.0);
+            trace["erreur"] = json!(echec.detail);
             app.enregistrements.noter(&trace);
-            return Ok(erreur(StatusCode::BAD_GATEWAY, echec.0));
+            // Pas 502 : Cloudflare remplace une réponse 502 ou 504 par sa propre page, et le message se perd.
+            return Ok(erreur(StatusCode::SERVICE_UNAVAILABLE, echec.message));
         }
     };
+    // Un texte trop long pour la durée écoutée n'a pas été dit : la personne n'en reçoit rien, le journal le garde.
+    let invente = transcrit.secondes.or(mesuree).is_some_and(|ecoute| dictee::invente(&transcrit.texte, ecoute));
     trace["texte"] = json!(transcrit.texte);
     trace["secondes"] = json!(transcrit.secondes);
     trace["reponse"] = transcrit.reponse;
+    if invente {
+        trace["invente"] = json!(true);
+    }
     app.enregistrements.noter(&trace);
     let secondes = transcrit.secondes.unwrap_or_else(|| {
         // Gemini n'a pas dit ce qu'il a écouté : à défaut, la durée mesurée par le navigateur.
@@ -318,7 +324,7 @@ async fn dicter(
         secondes
     });
     app.personnes.compter(Some(&moi.id), "dictee", &identifiant, 0.0, secondes);
-    Ok(rendre(StatusCode::OK, json!({ "texte": transcrit.texte })))
+    Ok(rendre(StatusCode::OK, json!({ "texte": if invente { "" } else { &transcrit.texte } })))
 }
 
 // ------------------------------------------------------------------ La gestion, pour le propriétaire

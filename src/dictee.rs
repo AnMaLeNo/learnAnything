@@ -18,6 +18,10 @@ const VOCABULAIRE_MAX: usize = 100;
 /// Ce que Gemini compte pour une seconde de voix : son tarif dit 2 $ le million de jetons audio,
 /// « soit 0,003 $ la minute », donc 1 500 jetons la minute.
 const JETONS_PAR_SECONDE: f64 = 25.0;
+/// Ce qu'une personne dit au plus, en caractères par seconde : le double d'une parole très rapide.
+const DEBIT_MAX: f64 = 30.0;
+/// Les caractères laissés en plus à un enregistrement très court, dont la durée est mal connue.
+const MARGE: f64 = 20.0;
 
 /// Les réglages de la dictée, lus dans l'environnement.
 #[derive(Clone)]
@@ -40,9 +44,38 @@ pub struct Transcription {
     pub reponse: Value,
 }
 
-/// La transcription n'a pas abouti ; le message est fait pour être montré.
+/// La transcription n'a pas abouti.
 #[derive(Debug)]
-pub struct Echec(pub String);
+pub struct Echec {
+    /// Ce qu'on montre à la personne.
+    pub message: String,
+    /// Ce qui s'est passé, pour le journal des dictées.
+    pub detail: String,
+}
+
+impl Echec {
+    fn dit(detail: String) -> Self {
+        Self { message: detail.clone(), detail }
+    }
+}
+
+/// Ce qu'on dit à la personne quand Gemini n'accepte plus de transcription : il en limite le nombre
+/// par minute et par jour. `attente` : les secondes au bout desquelles il dit de revenir.
+pub fn message_de_quota(attente: Option<u64>) -> String {
+    let quand = match attente {
+        Some(s) if s >= 3600 => format!("dans {} h environ", (s + 1800) / 3600),
+        Some(s) if s >= 90 => format!("dans {} min environ", (s + 30) / 60),
+        Some(_) => "dans une minute".to_string(),
+        None => "plus tard".to_string(),
+    };
+    format!("La dictée a atteint la limite de Gemini : elle reviendra {quand}. En attendant, écris au clavier.")
+}
+
+/// Vrai si ce texte est trop long pour avoir été dit en `secondes` : Gemini l'a inventé. Sur un
+/// enregistrement presque vide, il lui arrive de recopier le vocabulaire qu'on lui a donné.
+pub fn invente(texte: &str, secondes: f64) -> bool {
+    texte.chars().count() as f64 > MARGE + DEBIT_MAX * secondes
+}
 
 /// Le type de l'enregistrement tel que Gemini l'attend, ou `None` s'il n'est pas accepté.
 /// Ce sont les formats qu'un navigateur enregistre.
@@ -95,15 +128,17 @@ impl Dictee {
             .json(&self.requete(audio, genre, vocabulaire))
             .send()
             .await
-            .map_err(|e| Echec(format!("Gemini ne répond pas : {e}")))?;
+            .map_err(|e| Echec::dit(format!("Gemini ne répond pas : {e}")))?;
         let code = reponse.status();
-        let corps: Value = reponse.json().await.map_err(|e| Echec(format!("Gemini ne répond pas : {e}")))?;
+        let attente = reponse.headers().get(reqwest::header::RETRY_AFTER).and_then(|a| a.to_str().ok()).and_then(|a| a.parse::<u64>().ok());
+        let corps: Value = reponse.json().await.map_err(|e| Echec::dit(format!("Gemini ne répond pas : {e}")))?;
         if !code.is_success() {
-            let detail = corps["error"]["message"].as_str().unwrap_or(code.canonical_reason().unwrap_or(""));
-            return Err(Echec(format!("Gemini a refusé la transcription ({}) : {detail}", code.as_u16())));
+            let raison = corps["error"]["message"].as_str().unwrap_or(code.canonical_reason().unwrap_or(""));
+            let detail = format!("Gemini a refusé la transcription ({}) : {raison}", code.as_u16());
+            return Err(if code == reqwest::StatusCode::TOO_MANY_REQUESTS { Echec { message: message_de_quota(attente), detail } } else { Echec::dit(detail) });
         }
         if let Some(etat) = corps["status"].as_str().filter(|e| *e != "completed") {
-            return Err(Echec(format!("La transcription n'a pas abouti ({etat}).")));
+            return Err(Echec::dit(format!("La transcription n'a pas abouti ({etat}).")));
         }
         Ok(Transcription { texte: texte_de(&corps), secondes: duree_de(&corps), reponse: corps })
     }
@@ -156,5 +191,10 @@ mod tests {
         assert_eq!(genre_connu("audio/mp4"), Some("audio/m4a"));
         assert_eq!(genre_connu("audio/webm;codecs=opus"), Some("audio/webm"));
         assert_eq!(genre_connu("text/plain"), None);
+        // Ce que Gemini a rendu pour 0,4 s de silence : le vocabulaire recopié. Une parole rapide, elle, passe.
+        assert!(invente(&"'Addition', 'Multiplication', ".repeat(18), 0.4));
+        assert!(!invente("Oui, je crois que j'ai compris.", 0.4) && !invente(&"a".repeat(394), 27.6));
+        assert_eq!(message_de_quota(Some(34130)), "La dictée a atteint la limite de Gemini : elle reviendra dans 9 h environ. En attendant, écris au clavier.");
+        assert!(message_de_quota(Some(600)).contains("dans 10 min environ") && message_de_quota(Some(20)).contains("dans une minute") && message_de_quota(None).contains("plus tard"));
     }
 }

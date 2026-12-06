@@ -88,10 +88,11 @@ export function brancherDictee(apres: (transcrite: boolean) => void): void {
           headers: { "Content-Type": audio.type, "X-Duree": duree.toFixed(1) },
           body: audio,
         });
-        const donnees = await reponse.json();
-        if (reponse.status === 429) note(donnees.erreur); // une limite du mois est atteinte
+        // Un refus du back dit pourquoi (une limite atteinte, Gemini qui refuse) ; une réponse qui
+        // n'est pas de lui (la page d'erreur d'un proxy) n'a que son code.
+        const donnees = (await reponse.json().catch(() => ({}))) as { texte?: string; erreur?: string };
+        if (!reponse.ok) note(donnees.erreur || `La transcription a échoué (erreur ${reponse.status}).`);
         else {
-          if (!reponse.ok) throw new Error(donnees.erreur || `Erreur ${reponse.status}`);
           transcrite = true;
           const dit = (donnees.texte || "").trim();
           if (!dit) note("Je n'ai rien entendu.");
@@ -102,8 +103,8 @@ export function brancherDictee(apres: (transcrite: boolean) => void): void {
             if (!tactile()) saisie.focus(); // sur un téléphone, le clavier cacherait ce qu'on vient de dicter
           }
         }
-      } catch (e) {
-        note(`La transcription a échoué : ${(e as Error).message}`);
+      } catch {
+        note("La transcription a échoué : le serveur est injoignable.");
       }
     }
     etatMicro("repos");

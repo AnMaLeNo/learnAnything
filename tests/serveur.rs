@@ -258,18 +258,22 @@ async fn faux_gemini(recues: Arc<Mutex<Vec<(String, Value)>>>) -> String {
         async move {
             let audio = base64::engine::general_purpose::STANDARD.decode(demande["input"][0]["data"].as_str().unwrap()).unwrap();
             recues.lock().unwrap().push((demande["input"][0]["mime_type"].as_str().unwrap().to_string(), demande["generation_config"]["transcription_config"]["custom_vocabulary"].clone()));
-            // « long » : dix minutes de voix ; « muet » : Gemini ne dit pas ce qu'il a écouté.
-            let jetons = match &audio[..] {
-                b"panne" => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({ "error": { "message": "en panne" } }))),
-                b"long" => Some(15_000),
-                b"muet" => None,
-                _ => Some(750),
+            use axum::response::IntoResponse;
+            // « long » : dix minutes de voix ; « muet » : Gemini ne dit pas ce qu'il a écouté ;
+            // « silence » : 0,4 s où il n'y a rien, et il recopie le vocabulaire ; « quota » : il n'en accepte plus.
+            let (jetons, texte) = match &audio[..] {
+                b"panne" => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({ "error": { "message": "en panne" } }))).into_response(),
+                b"quota" => return (axum::http::StatusCode::TOO_MANY_REQUESTS, [("retry-after", "34130")], axum::Json(json!({ "error": { "message": "Rate limit exceeded (limit: 100 requests per day on Tier 1).", "code": "too_many_requests" } }))).into_response(),
+                b"silence" => (Some(10), "'Notion de gradient', 'Notion de gradient', 'Notion de gradient'"),
+                b"long" => (Some(15_000), "Bonjour le tuteur."),
+                b"muet" => (None, "Bonjour le tuteur."),
+                _ => (Some(750), "Bonjour le tuteur."),
             };
-            let mut reponse = json!({ "status": "completed", "steps": [{ "content": [{ "text": "Bonjour le tuteur." }] }] });
+            let mut reponse = json!({ "status": "completed", "steps": [{ "content": [{ "text": texte }] }] });
             if let Some(jetons) = jetons {
                 reponse["usage"] = json!({ "input_tokens_by_modality": [{ "modality": "audio", "tokens": jetons }] });
             }
-            (axum::http::StatusCode::OK, axum::Json(reponse))
+            axum::Json(reponse).into_response()
         }
     };
     let ecoute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -515,7 +519,7 @@ async fn dictee_et_sa_limite() {
     assert_eq!(banc.dicter(&identifiant, b"son", "text/plain", "alice", None).await.0, 415);
     assert_eq!(banc.dicter("absent", b"son", "audio/webm", "alice", None).await.0, 404);
     let panne = banc.dicter(&identifiant, b"panne", "audio/webm", "alice", None).await;
-    assert_eq!((panne.0, panne.1["erreur"].as_str().unwrap()), (502, "Gemini a refusé la transcription (500) : en panne"));
+    assert_eq!((panne.0, panne.1["erreur"].as_str().unwrap()), (503, "Gemini a refusé la transcription (500) : en panne"));
 
     // Chaque dictée parvenue à Gemini est gardée : l'enregistrement tel quel, et une ligne de journal.
     let dictees = banc.dossier.path().join("donnees/dictees");
@@ -562,6 +566,17 @@ async fn dictee_et_sa_limite() {
     assert_eq!(banc.lire("/api/gestion", "antoine").await["personnes"][1]["minutes"], 13.0);
     banc.dicter(&identifiant, b"muet", "audio/webm", "alice", Some("99999")).await;
     assert_eq!(banc.lire("/api/gestion", "antoine").await["personnes"][1]["minutes"], 23.0);
+
+    // Gemini n'en accepte plus (il les compte par jour) : la personne lit quand la dictée revient, le journal ce qu'il a dit.
+    let quota = banc.dicter(&d_antoine, b"quota", "audio/webm", "antoine", None).await;
+    assert_eq!((quota.0, quota.1["erreur"].as_str().unwrap()), (503, "La dictée a atteint la limite de Gemini : elle reviendra dans 9 h environ. En attendant, écris au clavier."));
+    // Sur un enregistrement presque vide, il recopie le vocabulaire : ce texte-là n'est pas rendu, le journal le garde.
+    assert_eq!(banc.dicter(&d_antoine, b"silence", "audio/webm", "antoine", None).await, (200, json!({ "texte": "" })));
+    let journal: Vec<Value> = std::fs::read_to_string(dictees.join("journal.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let (quota, silence) = (&journal[journal.len() - 2], &journal[journal.len() - 1]);
+    assert_eq!(quota["erreur"], "Gemini a refusé la transcription (429) : Rate limit exceeded (limit: 100 requests per day on Tier 1).");
+    assert_eq!((&silence["invente"], &silence["secondes"], &journal[0]["invente"]), (&json!(true), &json!(0.4), &json!(null)));
+    assert!(silence["texte"].as_str().unwrap().starts_with("'Notion de gradient'"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
