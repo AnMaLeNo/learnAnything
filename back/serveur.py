@@ -7,7 +7,10 @@
     POST /api/parcours                   {"nom", "objectif", "depart"} : crée un parcours
     GET  /api/parcours/<id>              sa conversation, ses nœuds, et s'il est en train de répondre
     POST /api/parcours/<id>/messages     {"texte": …} : envoie un message au tuteur ; la réponse arrive
-                                         au fil de l'eau (text/event-stream, un événement JSON par ligne « data: »)
+                                         au fil de l'eau (text/event-stream : chaque événement a son numéro,
+                                         ligne « id: », et son contenu en JSON, ligne « data: »)
+    GET  /api/parcours/<id>/flux?depuis=N   reprend le fil de la réponse en cours à partir de l'événement N,
+                                         après une liaison perdue ; 204 si le tuteur ne répond pas (ou plus)
     POST /api/parcours/<id>/transcription   un enregistrement de la voix (Content-Type: audio/…) : rend {"texte": …}
 
 Pour le propriétaire seulement (les autres reçoivent un 404) :
@@ -46,6 +49,7 @@ import re
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -71,7 +75,9 @@ FICHIERS = {
 VERSIONNES = ("app.js", "gestion.js", "style.css")
 POLICE = re.compile(r"/vendor/katex/fonts/([A-Za-z0-9_-]+\.woff2)")
 TAILLE_MAX = 200_000  # octets : de quoi coller une offre entière, pas un livre
-BATTEMENT = 15  # secondes de silence avant d'envoyer un signe de vie sur une réponse en cours
+# Secondes de silence avant d'envoyer un signe de vie sur une réponse en cours. Il garde la liaison ouverte
+# à travers les proxys, et c'est à son absence que la page reconnaît une liaison morte (voir app.js).
+BATTEMENT = 5
 REPOS = 45 * 60  # secondes sans message avant de compacter une grosse session
 DICTEE_MAX = 10 * 60  # secondes : le front coupe le micro au bout de ce temps (voir app.js)
 CACHE = 55 * 60  # au-delà, la session n'est plus dans le cache de Claude : la compacter ne rapporte plus rien
@@ -108,9 +114,13 @@ class Tour:
             self.fini = self.fini or fini
             self.condition.notify_all()
 
-    def suivre(self, battement=None):
-        """Rend les événements au fil de l'eau ; None quand rien n'est arrivé depuis `battement` secondes."""
-        rang = 0
+    def suivre(self, battement=None, depuis=0):
+        """Rend les événements au fil de l'eau, chacun avec son numéro : (numéro, événement).
+
+        `depuis` : le numéro du premier événement voulu, pour reprendre un fil interrompu sans rien
+        perdre ni répéter. Rend None quand rien n'est arrivé depuis `battement` secondes.
+        """
+        rang = max(depuis, 0)
         while True:
             with self.condition:
                 if rang >= len(self.evenements) and not self.fini:
@@ -120,7 +130,7 @@ class Tour:
             if not nouveaux and not fini:
                 yield None
                 continue
-            yield from nouveaux
+            yield from enumerate(nouveaux, rang)
             rang += len(nouveaux)
             if fini and not nouveaux:
                 return
@@ -193,6 +203,11 @@ class Application:
     def en_cours(self, identifiant):
         with self.verrou:
             return identifiant in self.tours
+
+    def tour(self, identifiant):
+        """Le tour en cours sur ce parcours, ou None si le tuteur ne répond pas."""
+        with self.verrou:
+            return self.tours.get(identifiant)
 
     def envoyer(self, identifiant, texte):
         """Lance un tour et le rend, ou None si le tuteur répond déjà sur ce parcours."""
@@ -380,6 +395,20 @@ class Requete(BaseHTTPRequestHandler):
                 return self.json(200, app.gestion())
             if s == ["api", "parcours"]:
                 return self.json(200, {"parcours": app.depot.lister(moi["id"])})
+            if len(s) == 4 and s[:2] == ["api", "parcours"] and s[3] == "flux":
+                app.depot.dossier(s[2], moi["id"])
+                tour = app.tour(s[2])
+                if tour is None:  # le tuteur a fini (ou n'a rien en cours) : la page relira le parcours
+                    self.send_response(204)
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    return
+                requete = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                try:
+                    depuis = int(requete.get("depuis", ["0"])[0])
+                except ValueError:
+                    return self.erreur(400, "« depuis » est un numéro d'événement.")
+                return self.diffuser(tour, depuis)
             if len(s) == 3 and s[:2] == ["api", "parcours"]:
                 app.depot.dossier(s[2], moi["id"])
                 return self.json(
@@ -485,20 +514,22 @@ class Requete(BaseHTTPRequestHandler):
         app.personnes.compter(moi["id"], "dictee", identifiant, secondes=secondes)
         return self.json(200, {"texte": texte})
 
-    def diffuser(self, tour):
+    def diffuser(self, tour, depuis=0):
+        """Envoie les événements d'un tour au fil de l'eau, à partir du numéro `depuis`."""
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
         try:
-            for evenement in tour.suivre(BATTEMENT):
-                if evenement is None:
+            for numerote in tour.suivre(BATTEMENT, depuis):
+                if numerote is None:
                     # Un commentaire SSE pendant que le tuteur réfléchit : sans lui, un proxy
                     # (Cloudflare coupe après 100 s de silence) fermerait la liaison.
                     self.wfile.write(b": le tuteur reflechit\n\n")
                 else:
-                    self.wfile.write(b"data: " + json.dumps(evenement, ensure_ascii=False).encode() + b"\n\n")
+                    numero, evenement = numerote
+                    self.wfile.write(f"id: {numero}\n".encode() + b"data: " + json.dumps(evenement, ensure_ascii=False).encode() + b"\n\n")
                 self.wfile.flush()
         except OSError:
             pass  # le navigateur est parti : le tour continue sans lui

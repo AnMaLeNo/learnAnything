@@ -107,7 +107,17 @@ class ServeurTest(unittest.TestCase):
     def parler(self, identifiant, texte, qui="alice"):
         code, genre, corps = self.appel(f"/api/parcours/{identifiant}/messages", {"texte": texte}, qui=qui)
         self.assertEqual((code, genre), (200, "text/event-stream"))
-        return [json.loads(bloc[6:]) for bloc in corps.split("\n\n") if bloc.startswith("data: ")]
+        return [e for _, e in self.evenements(corps)]
+
+    @staticmethod
+    def evenements(corps):
+        """Les événements d'un flux, chacun avec son numéro : [(numéro, événement), …]."""
+        rendus = []
+        for bloc in corps.split("\n\n"):
+            lignes = dict(l.split(": ", 1) for l in bloc.split("\n") if ": " in l and not l.startswith(":"))
+            if "data" in lignes:
+                rendus.append((int(lignes["id"]), json.loads(lignes["data"])))
+        return rendus
 
     def test_front(self):
         for chemin, genre in (("/", "text/html"), ("/app.js", "text/javascript"), ("/style.css", "text/css"),
@@ -320,9 +330,12 @@ class TourTest(unittest.TestCase):
         suite = tour.suivre(battement=0.01)
         self.assertIsNone(next(suite))
         tour.ajouter({"type": "texte"})
-        self.assertEqual(next(suite), {"type": "texte"})
+        self.assertEqual(next(suite), (0, {"type": "texte"}))
         tour.ajouter({"type": "termine"}, fini=True)
-        self.assertEqual(list(suite), [{"type": "termine"}])
+        self.assertEqual(list(suite), [(1, {"type": "termine"})])
+        # Reprendre le fil à un numéro donné : ni perte ni répétition.
+        self.assertEqual(list(tour.suivre(depuis=1)), [(1, {"type": "termine"})])
+        self.assertEqual(list(tour.suivre(depuis=2)), [])
 
 
 class ConsignesTest(unittest.TestCase):
@@ -420,7 +433,7 @@ class ReposTest(unittest.TestCase):
         return serveur.Application(self.donnees.name, self.tuteur, compacter=self.compacter, seuil=100_000, **reglages)
 
     def parler(self, app, identifiant, texte):
-        return [e["type"] for e in app.envoyer(identifiant, texte).suivre()]
+        return [e["type"] for _, e in app.envoyer(identifiant, texte).suivre()]
 
     def attendre(self, condition):
         fin = time.time() + 5
@@ -495,6 +508,63 @@ class SeuleTest(unittest.TestCase):
             finally:
                 sans.shutdown()
                 sans.server_close()
+
+
+class RepriseTest(unittest.TestCase):
+    """Une liaison perdue pendant une réponse : la page reprend le fil là où il s'est arrêté."""
+
+    def test_reprendre_le_fil_d_une_reponse(self):
+        suite = threading.Event()
+
+        def tuteur_lent(dossier, meta, texte):
+            yield {"type": "texte", "texte": "Un"}
+            yield {"type": "texte", "texte": " deux"}
+            suite.wait(5)  # la liaison se perd ici, pendant que le tuteur continue
+            yield {"type": "texte", "texte": " trois"}
+            yield {"type": "message", "texte": "Un deux trois"}
+            yield {"type": "fin"}
+
+        donnees = tempfile.TemporaryDirectory()
+        self.addCleanup(donnees.cleanup)
+        s = serveur.servir(donnees.name, "127.0.0.1", 0, tuteur_lent)
+        self.addCleanup(s.server_close)
+        self.addCleanup(s.shutdown)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        app = s.RequestHandlerClass.application
+        base = f"http://127.0.0.1:{s.server_address[1]}/api/parcours/"
+        identifiant = app.depot.creer("Essai", "x", "y", app.personnes.venir("local", True)["id"])
+
+        def lire(adresse, corps=None):
+            requete = urllib.request.Request(base + adresse, data=corps, headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(requete, timeout=10) as r:
+                    return r.status, ServeurTest.evenements(r.read().decode())
+            except urllib.error.HTTPError as e:
+                return e.code, []
+
+        # Pas de réponse en cours : rien à reprendre, la page relira le parcours.
+        self.assertEqual(lire(f"{identifiant}/flux?depuis=0"), (204, []))
+        recus = {}
+        envoi = threading.Thread(target=lambda: recus.update(envoi=lire(f"{identifiant}/messages", b'{"texte": "x"}')))
+        envoi.start()
+        fin = time.time() + 5
+        while (app.tour(identifiant) is None or len(app.tour(identifiant).evenements) < 2) and time.time() < fin:
+            time.sleep(0.01)
+        self.assertEqual(lire(f"{identifiant}/flux?depuis=abc")[0], 400)
+        self.assertEqual(lire("inconnu/flux?depuis=0")[0], 404)
+        # La page avait reçu l'événement 0 : elle reprend au 1, pendant que le tuteur répond encore.
+        reprise = threading.Thread(target=lambda: recus.update(reprise=lire(f"{identifiant}/flux?depuis=1")))
+        reprise.start()
+        time.sleep(0.1)
+        suite.set()
+        envoi.join(5)
+        reprise.join(5)
+        entier = [(0, {"type": "texte", "texte": "Un"}), (1, {"type": "texte", "texte": " deux"}),
+                  (2, {"type": "texte", "texte": " trois"}), (3, {"type": "message", "texte": "Un deux trois"}),
+                  (4, {"type": "fin"}), (5, {"type": "termine"})]
+        self.assertEqual(recus["envoi"], (200, entier))
+        self.assertEqual(recus["reprise"], (200, entier[1:]))
+        self.assertEqual(lire(f"{identifiant}/flux?depuis=3"), (204, []))
 
 
 class PortierTest(unittest.TestCase):

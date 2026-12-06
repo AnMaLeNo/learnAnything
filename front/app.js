@@ -245,7 +245,22 @@ function attendre(oui) {
   } else if (!oui && actuelle) actuelle.remove();
 }
 
-const SILENCE_MAX = 40_000; // millisecondes sans rien recevoir avant de tenir la liaison pour morte
+// Pendant une réponse, le serveur donne un signe de vie au moins toutes les 5 secondes. Passé ce délai
+// sans rien recevoir (téléphone verrouillé, changement de réseau : la liaison meurt sans prévenir),
+// la page la tient pour morte.
+const SILENCE_MAX = 12_000; // millisecondes
+const REPRISES_MAX = 20; // tentatives de suite sans rien recevoir avant de renoncer à reprendre le fil
+let flux = null; // la liaison de la réponse en cours : { liaison, dernierSigne }
+
+class Refus extends Error {} // le serveur a répondu, et c'est non : inutile de réessayer
+
+// Au retour sur la page ou du réseau, on n'attend pas le délai : si la liaison ne donne plus signe
+// de vie, on la coupe, et la réponse reprend aussitôt là où elle s'était arrêtée.
+function reveiller() {
+  if (flux && document.visibilityState === "visible" && Date.now() - flux.dernierSigne > 2000) flux.liaison.abort();
+}
+document.addEventListener("visibilitychange", reveiller);
+window.addEventListener("online", reveiller);
 
 async function envoyer(texte) {
   const parcours = courant;
@@ -255,7 +270,9 @@ async function envoyer(texte) {
   let enCours = null; // la bulle du tuteur en train de s'écrire
   let ecrit = "";
   let dessin = 0;
+  let termine = false; // le serveur a dit que le tour était fini
   const traiter = (e) => {
+    if (e.type === "termine") termine = true;
     if (parcours !== courant) return;
     if (e.type === "texte") {
       ecrit += e.texte;
@@ -279,45 +296,77 @@ async function envoyer(texte) {
       bulle("erreur", e.message);
     }
   };
-  // Pendant une réponse, le serveur donne un signe de vie au moins toutes les 15 secondes. Si plus rien
-  // n'arrive (téléphone verrouillé, changement de réseau : la liaison meurt sans prévenir), on la coupe
-  // et on relit l'état du serveur, où le tour continue de toute façon jusqu'au bout.
-  const liaison = new AbortController();
-  let dernierSigne = Date.now();
-  const veille = setInterval(() => { if (Date.now() - dernierSigne > SILENCE_MAX) liaison.abort(); }, 5000);
-  try {
-    const reponse = await fetch(`api/parcours/${parcours}/messages`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ texte }),
-      signal: liaison.signal,
-    });
-    if (!reponse.ok) throw new Error((await reponse.json()).erreur || `Erreur ${reponse.status}`);
-    const lecteur = reponse.body.getReader();
-    const decodeur = new TextDecoder();
-    let tampon = "";
-    for (;;) {
-      const { value, done } = await lecteur.read();
-      if (done) break;
-      dernierSigne = Date.now();
-      tampon += decodeur.decode(value, { stream: true });
-      let coupe;
-      while ((coupe = tampon.indexOf("\n\n")) >= 0) {
-        const bloc = tampon.slice(0, coupe);
-        tampon = tampon.slice(coupe + 2);
-        if (bloc.startsWith("data: ")) traiter(JSON.parse(bloc.slice(6)));
+
+  // Chaque événement de la réponse porte un numéro. Si la liaison se perd, le tour continue sur le
+  // serveur : on en rouvre une en demandant la suite à partir du dernier numéro reçu, et le texte
+  // reprend où il s'était arrêté, sans rien perdre ni répéter.
+  let suivant = 0; // le numéro du prochain événement attendu
+  let envoye = false; // le serveur a reçu le message
+  let essais = 0;
+  while (!termine && parcours === courant) {
+    const liaison = new AbortController();
+    flux = { liaison, dernierSigne: Date.now() };
+    const ici = flux;
+    const veille = setInterval(() => { if (Date.now() - ici.dernierSigne > SILENCE_MAX) liaison.abort(); }, 1000);
+    try {
+      const reponse = envoye
+        ? await fetch(`api/parcours/${parcours}/flux?depuis=${suivant}`, { signal: liaison.signal })
+        : await fetch(`api/parcours/${parcours}/messages`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ texte }),
+            signal: liaison.signal,
+          });
+      if (reponse.status === 204) break; // plus de réponse en cours : elle est finie, on relira le parcours
+      if (!reponse.ok) throw new Refus((await reponse.json()).erreur || `Erreur ${reponse.status}`);
+      envoye = true;
+      const lecteur = reponse.body.getReader();
+      const decodeur = new TextDecoder();
+      let tampon = "";
+      for (;;) {
+        const { value, done } = await lecteur.read();
+        if (done) break;
+        ici.dernierSigne = Date.now();
+        essais = 0;
+        tampon += decodeur.decode(value, { stream: true });
+        let coupe;
+        while ((coupe = tampon.indexOf("\n\n")) >= 0) {
+          const bloc = tampon.slice(0, coupe);
+          tampon = tampon.slice(coupe + 2);
+          let numero = null;
+          for (const ligne of bloc.split("\n")) {
+            if (ligne.startsWith("id: ")) numero = Number(ligne.slice(4));
+            else if (ligne.startsWith("data: ")) {
+              traiter(JSON.parse(ligne.slice(6)));
+              if (numero !== null) suivant = numero + 1;
+            }
+          }
+        }
       }
+      // Un flux qui s'arrête sans que le serveur ait dit « terminé » a été coupé en route : on reprend.
+    } catch (e) {
+      if (e instanceof Refus || (!envoye && !liaison.signal.aborted)) {
+        // Refusé, ou parti on ne sait où avant toute réponse : on relit l'état du serveur et on le dit.
+        clearInterval(veille);
+        flux = null;
+        await resynchroniser(parcours, e.message);
+        lireCompte().catch(() => {});
+        return;
+      }
+      if (!envoye) break; // coupé par nous avant toute réponse : on relit le parcours
+    } finally {
+      clearInterval(veille);
     }
-    if (parcours === courant) attendre(false);
-    lireCompte().catch(() => {}); // ce tour a pu faire atteindre la limite du mois
-  } catch (e) {
-    // La liaison a pu se couper alors que le tuteur répond encore : on relit l'état du serveur.
-    // Coupée par nous après un silence, il n'y a rien à signaler : la réponse s'affichera.
-    await resynchroniser(parcours, liaison.signal.aborted ? undefined : e.message);
-    lireCompte().catch(() => {});
-  } finally {
-    clearInterval(veille);
+    if (termine) break;
+    if (++essais > REPRISES_MAX) break;
+    await new Promise((suite) => setTimeout(suite, Math.min(300 * essais, 3000)));
   }
+  flux = null;
+  if (parcours === courant) {
+    if (termine) attendre(false);
+    else await resynchroniser(parcours); // la réponse a fini sans nous, ou le fil est perdu : on relit tout
+  }
+  lireCompte().catch(() => {}); // ce tour a pu faire atteindre la limite du mois
 }
 
 // ---------------------------------------------------------------- Parcours
