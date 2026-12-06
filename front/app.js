@@ -245,6 +245,8 @@ function attendre(oui) {
   } else if (!oui && actuelle) actuelle.remove();
 }
 
+const SILENCE_MAX = 40_000; // millisecondes sans rien recevoir avant de tenir la liaison pour morte
+
 async function envoyer(texte) {
   const parcours = courant;
   bulle("eleve", texte);
@@ -277,11 +279,18 @@ async function envoyer(texte) {
       bulle("erreur", e.message);
     }
   };
+  // Pendant une réponse, le serveur donne un signe de vie au moins toutes les 15 secondes. Si plus rien
+  // n'arrive (téléphone verrouillé, changement de réseau : la liaison meurt sans prévenir), on la coupe
+  // et on relit l'état du serveur, où le tour continue de toute façon jusqu'au bout.
+  const liaison = new AbortController();
+  let dernierSigne = Date.now();
+  const veille = setInterval(() => { if (Date.now() - dernierSigne > SILENCE_MAX) liaison.abort(); }, 5000);
   try {
     const reponse = await fetch(`api/parcours/${parcours}/messages`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ texte }),
+      signal: liaison.signal,
     });
     if (!reponse.ok) throw new Error((await reponse.json()).erreur || `Erreur ${reponse.status}`);
     const lecteur = reponse.body.getReader();
@@ -290,6 +299,7 @@ async function envoyer(texte) {
     for (;;) {
       const { value, done } = await lecteur.read();
       if (done) break;
+      dernierSigne = Date.now();
       tampon += decodeur.decode(value, { stream: true });
       let coupe;
       while ((coupe = tampon.indexOf("\n\n")) >= 0) {
@@ -302,8 +312,11 @@ async function envoyer(texte) {
     lireCompte().catch(() => {}); // ce tour a pu faire atteindre la limite du mois
   } catch (e) {
     // La liaison a pu se couper alors que le tuteur répond encore : on relit l'état du serveur.
-    if (parcours === courant) await ouvrir(parcours, e.message);
+    // Coupée par nous après un silence, il n'y a rien à signaler : la réponse s'affichera.
+    await resynchroniser(parcours, liaison.signal.aborted ? undefined : e.message);
     lireCompte().catch(() => {});
+  } finally {
+    clearInterval(veille);
   }
 }
 
@@ -341,7 +354,7 @@ async function ouvrir(identifiant, avertissement) {
   p.messages.forEach(afficherMessage);
   attendre(p.en_cours);
   fil.scrollTop = fil.scrollHeight;
-  if (p.en_cours) setTimeout(() => { if (courant === identifiant && occupe) ouvrir(identifiant); }, 2500);
+  if (p.en_cours) setTimeout(() => { if (courant === identifiant && occupe) resynchroniser(identifiant); }, 2500);
   else if (avertissement) bulle("erreur", avertissement);
   return p;
 }
@@ -362,6 +375,20 @@ async function lireCompte() {
   $("moi-dictee").textContent = moi.message_dictee || "";
   $("moi-sortie").hidden = !moi.deconnexion;
   if (moi.deconnexion) $("moi-sortie").href = moi.deconnexion;
+}
+
+// Relit l'état d'un parcours après une liaison perdue, et réessaie tant que le serveur est injoignable.
+async function resynchroniser(parcours, avertissement) {
+  if (parcours !== courant) return;
+  try {
+    await ouvrir(parcours, avertissement);
+  } catch (e) {
+    if (e instanceof TypeError) setTimeout(() => resynchroniser(parcours, avertissement), 3000);
+    else {
+      attendre(false);
+      bulle("erreur", e.message);
+    }
+  }
 }
 
 async function demarrer() {
