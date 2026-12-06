@@ -313,7 +313,7 @@ async function envoyer(texte) {
         ? await fetch(`api/parcours/${parcours}/flux?depuis=${suivant}`, { signal: liaison.signal })
         : await fetch(`api/parcours/${parcours}/messages`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", "X-Flux": "numerote" },
             body: JSON.stringify({ texte }),
             signal: liaison.signal,
           });

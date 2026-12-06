@@ -37,6 +37,10 @@ Les règles, l'objectif et le point de départ ne sont jamais résumés : c'est 
 
 Rien à installer : le back n'emploie que la bibliothèque standard de Python (3.10 ou plus), le front est du JavaScript sans outil de build. Il faut Claude Code, connecté (ou l'image, qui l'apporte : voir « En conteneur »).
 
+### La réponse au fil de l'eau
+
+La réponse du tuteur arrive mot à mot, par un flux « server-sent events » : chaque événement porte un numéro, et le serveur donne un signe de vie toutes les 5 secondes quand il n'a rien à dire. Le tour, lui, vit sur le serveur : il va au bout même si la page disparaît. Si la liaison se perd (wifi qui saute, téléphone verrouillé), la page le remarque à l'erreur, au silence (12 secondes) ou à son retour au premier plan ; elle rouvre alors une liaison en demandant la suite à partir du dernier numéro reçu (`GET /api/parcours/<id>/flux?depuis=N`), et le texte reprend où il s'était arrêté. Si la réponse a fini entre-temps, elle relit le parcours.
+
 ### Les comptes
 
 L'appli n'a ni connexion ni mot de passe à elle. En production, elle est derrière [portier](https://github.com/AnMaLeNo/portier), qui fait la connexion Google, sait qui a le droit d'entrer et crée les invitations. Le back lui demande seulement, pour chaque requête, à qui elle appartient : il lui montre le cookie reçu (`POST /session` de son API locale, sur un socket Unix) plutôt que de croire l'en-tête `X-Portier-Email`, qu'un programme de la machine pourrait inventer. Une requête sans identité est refusée : l'appli doit rester « protégée » chez portier.

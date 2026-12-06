@@ -80,7 +80,7 @@ class ServeurTest(unittest.TestCase):
         self.donnees.cleanup()
 
     def appel(self, chemin, corps=None, genre="application/json", qui="alice", duree=None):
-        requete = urllib.request.Request(self.base + chemin)
+        requete = urllib.request.Request(self.base + chemin, headers={"X-Flux": "numerote"})
         if qui:
             requete.add_header("Cookie", f"qui={qui}")
         if duree is not None:
@@ -534,8 +534,8 @@ class RepriseTest(unittest.TestCase):
         base = f"http://127.0.0.1:{s.server_address[1]}/api/parcours/"
         identifiant = app.depot.creer("Essai", "x", "y", app.personnes.venir("local", True)["id"])
 
-        def lire(adresse, corps=None):
-            requete = urllib.request.Request(base + adresse, data=corps, headers={"Content-Type": "application/json"})
+        def lire(adresse, corps=None, entetes={"X-Flux": "numerote"}):
+            requete = urllib.request.Request(base + adresse, data=corps, headers={"Content-Type": "application/json", **entetes})
             try:
                 with urllib.request.urlopen(requete, timeout=10) as r:
                     return r.status, ServeurTest.evenements(r.read().decode())
@@ -565,6 +565,13 @@ class RepriseTest(unittest.TestCase):
         self.assertEqual(recus["envoi"], (200, entier))
         self.assertEqual(recus["reprise"], (200, entier[1:]))
         self.assertEqual(lire(f"{identifiant}/flux?depuis=3"), (204, []))
+        # Une page ouverte avant cette version ne demande pas de numéros : elle n'en reçoit pas, et marche comme avant.
+        suite.set()
+        requete = urllib.request.Request(base + f"{identifiant}/messages", data=b'{"texte": "y"}', headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(requete, timeout=10) as r:
+            corps = r.read().decode()
+        self.assertNotIn("id: ", corps)
+        self.assertEqual(len([b for b in corps.split("\n\n") if b.startswith("data: ")]), 6)
 
 
 class PortierTest(unittest.TestCase):

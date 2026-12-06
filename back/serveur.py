@@ -7,8 +7,9 @@
     POST /api/parcours                   {"nom", "objectif", "depart"} : crée un parcours
     GET  /api/parcours/<id>              sa conversation, ses nœuds, et s'il est en train de répondre
     POST /api/parcours/<id>/messages     {"texte": …} : envoie un message au tuteur ; la réponse arrive
-                                         au fil de l'eau (text/event-stream : chaque événement a son numéro,
-                                         ligne « id: », et son contenu en JSON, ligne « data: »)
+                                         au fil de l'eau (text/event-stream : un événement en JSON par ligne
+                                         « data: », précédée de son numéro, ligne « id: », si la page le
+                                         demande par l'en-tête « X-Flux: numerote »)
     GET  /api/parcours/<id>/flux?depuis=N   reprend le fil de la réponse en cours à partir de l'événement N,
                                          après une liaison perdue ; 204 si le tuteur ne répond pas (ou plus)
     POST /api/parcours/<id>/transcription   un enregistrement de la voix (Content-Type: audio/…) : rend {"texte": …}
@@ -453,7 +454,9 @@ class Requete(BaseHTTPRequestHandler):
                 tour = app.envoyer(s[2], texte)
                 if tour is None:
                     return self.erreur(409, "Le tuteur est déjà en train de répondre.")
-                return self.diffuser(tour)
+                # Une page ouverte avant que les événements soient numérotés ne sait pas lire les
+                # lignes « id: » : seule la page qui les demande les reçoit.
+                return self.diffuser(tour, numeros=self.headers.get("X-Flux") == "numerote")
             self.erreur(404, "Introuvable.")
         except Introuvable:
             self.erreur(404, "Ce parcours n'existe pas.")
@@ -514,7 +517,7 @@ class Requete(BaseHTTPRequestHandler):
         app.personnes.compter(moi["id"], "dictee", identifiant, secondes=secondes)
         return self.json(200, {"texte": texte})
 
-    def diffuser(self, tour, depuis=0):
+    def diffuser(self, tour, depuis=0, numeros=True):
         """Envoie les événements d'un tour au fil de l'eau, à partir du numéro `depuis`."""
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -529,7 +532,8 @@ class Requete(BaseHTTPRequestHandler):
                     self.wfile.write(b": le tuteur reflechit\n\n")
                 else:
                     numero, evenement = numerote
-                    self.wfile.write(f"id: {numero}\n".encode() + b"data: " + json.dumps(evenement, ensure_ascii=False).encode() + b"\n\n")
+                    rang = f"id: {numero}\n".encode() if numeros else b""
+                    self.wfile.write(rang + b"data: " + json.dumps(evenement, ensure_ascii=False).encode() + b"\n\n")
                 self.wfile.flush()
         except OSError:
             pass  # le navigateur est parti : le tour continue sans lui
