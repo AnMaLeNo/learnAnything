@@ -45,7 +45,7 @@ if [ "$texte" = "lent" ]; then while [ ! -e suite ]; do sleep 0.02; done; fi
 case "$texte" in long*) jetons=120000;; *) jetons=5000;; esac
 printf '{"type":"assistant","message":{"usage":{"input_tokens":%s},"content":[{"type":"text","text":"Bonjour. Tu as dit : %s"}]}}\n' "$jetons" "$texte"
 if [ "$texte" = "panne" ]; then echo boum >&2; exit 3; fi
-printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"creer_noeud","arguments":{"titre":"Notion de %s","explication":"Une explication."}}}\n' "$texte" | "PROGRAMME" noeuds "$PWD/noeuds.json" > /dev/null
+printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"creer_noeud","arguments":{"titre":"Notion de %s","explication":"Une explication."}}}\n' "$texte" | "PROGRAMME" noeuds "$PWD" > /dev/null
 printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__noeuds__creer_noeud","input":{"titre":"Notion de %s"}}]}}\n' "$texte"
 printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1"}]}}\n'
 case "$texte" in cher*) prix=2;; *) prix=0.25;; esac
@@ -350,7 +350,49 @@ async fn refus() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn partir_de_ses_notions() {
+    let banc = Banc::ouvrir(Choix::default()).await;
+    let chimie = |depart: &str| json!({ "nom": "Chimie", "objectif": "Comprendre la chimie.", "depart": depart, "depuis_notions": true });
+    // Sans rien d'appris ailleurs, il n'y a pas de notions d'où partir.
+    let premier = banc.creer("alice").await;
+    let (code, refus) = banc.poster("/api/parcours", chimie(""), "alice").await;
+    assert_eq!((code, refus["erreur"].as_str().unwrap()), (400, "Tu n'as encore appris aucune notion dans un autre parcours : donne un point de départ."));
+    banc.parler(&premier, "gradient", "alice").await;
+    // Les notions d'Alice ne sont pas celles de Bob.
+    assert_eq!(banc.poster("/api/parcours", chimie(""), "bob").await.0, 400);
+
+    // Avec la case, le point de départ écrit ne compte pas : il n'est pas gardé.
+    let (code, cree) = banc.poster("/api/parcours", chimie("Les atomes."), "alice").await;
+    assert_eq!((code, &cree["id"], &cree["depart"], &cree["depuis_notions"]), (201, &json!("chimie"), &json!(""), &json!(true)));
+    let liste = banc.lire("/api/parcours", "alice").await;
+    let mut cases: Vec<_> = liste["parcours"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap(), p["depuis_notions"].as_bool().unwrap())).collect();
+    cases.sort();
+    assert_eq!(cases, [("chimie", true), ("stage-ml", false)]);
+    banc.parler("chimie", "Commençons.", "alice").await;
+    let consignes = std::fs::read_to_string(banc.parcours("chimie").join("consignes.md")).unwrap();
+    assert!(consignes.contains("## Son point de départ\n\nCe qu'elle a déjà appris dans ses autres parcours"));
+
+    // Le serveur MCP du nouveau parcours, lancé comme le lance le tuteur, voit le premier et ses notions.
+    let appel = |nom: &str, arguments: Value| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": nom, "arguments": arguments } });
+    let demander = |message: Value| {
+        let mut serveur = std::process::Command::new(env!("CARGO_BIN_EXE_learnanything"))
+            .arg("noeuds")
+            .arg(banc.parcours("chimie"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut serveur.stdin.take().unwrap(), format!("{message}\n").as_bytes()).unwrap();
+        let reponse: Value = serde_json::from_slice(&serveur.wait_with_output().unwrap().stdout).unwrap();
+        reponse["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    assert!(demander(appel("lister_parcours", json!({}))).contains("- « Stage ML » (identifiant : stage-ml) : 1 notions apprises. Objectif : Décrocher le stage."));
+    assert_eq!(demander(appel("lister_noeuds_d_un_parcours", json!({ "parcours": "stage-ml" }))), "Notions apprises dans « Stage ML » (1), dans l'ordre :\n1. Notion de gradient");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn chacun_ses_parcours() {
+
     let banc = Banc::ouvrir(Choix::default()).await;
     let (d_alice, d_bob) = (banc.creer("alice").await, banc.creer("bob").await);
     banc.parler(&d_alice, "gradient", "alice").await;

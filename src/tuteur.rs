@@ -2,7 +2,8 @@
 //!
 //! C'est Claude Code sans écran (`claude -p`). On ne lui injecte que deux choses : les consignes du
 //! tuteur (les règles, l'objectif et le point de départ du parcours), qui remplacent son prompt
-//! système, et le serveur MCP `noeuds`, branché sur les nœuds du parcours. Il n'hérite de rien
+//! système, et le serveur MCP `noeuds`, branché sur le parcours : il y écrit les nœuds, et il lit
+//! ceux des autres parcours de la même personne. Il n'hérite de rien
 //! d'autre de la machine où il tourne : ni réglages, ni CLAUDE.md, ni compétences, ni serveurs MCP,
 //! ni outils intégrés (fichiers, commandes, web), ni variables d'environnement.
 //!
@@ -30,6 +31,8 @@ use tokio::sync::mpsc::UnboundedSender;
 
 /// Les règles du tuteur : le début de son prompt système.
 pub const REGLES: &str = include_str!("../tuteur/REGLES.md");
+/// Le point de départ d'une personne qui part de ce qu'elle a appris dans ses autres parcours.
+pub const DEPUIS_NOTIONS: &str = include_str!("../tuteur/DEPUIS_NOTIONS.md");
 /// La consigne suivie quand sa session est résumée.
 pub const RESUME: &str = include_str!("../tuteur/RESUME.md");
 const PREFIXE_OUTILS: &str = "mcp__noeuds__";
@@ -89,11 +92,11 @@ enum Issue {
 
 /// Le prompt système du tuteur pour un parcours : les règles, puis l'objectif et le point de départ.
 pub fn consignes(meta: &Value) -> String {
+    let depart = if meta["depuis_notions"] == json!(true) { DEPUIS_NOTIONS } else { meta["depart"].as_str().unwrap_or("") }.trim();
     format!(
-        "{}\n\n## L'objectif de la personne\n\n{}\n\n## Son point de départ\n\n{}\n",
+        "{}\n\n## L'objectif de la personne\n\n{}\n\n## Son point de départ\n\n{depart}\n",
         REGLES.trim_end(),
         meta["objectif"].as_str().unwrap_or("").trim(),
-        meta["depart"].as_str().unwrap_or("").trim()
     )
 }
 
@@ -138,7 +141,7 @@ impl Tuteur {
     pub fn commande(&self, dossier: &Path, session: Option<&str>, compacter: bool) -> Vec<String> {
         // Ce programme-ci sert aussi les nœuds au tuteur (`noeuds`) et lui donne la consigne de résumé (`resume`).
         let moi = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "learnanything".into());
-        let mcp = json!({ "mcpServers": { "noeuds": { "command": moi, "args": ["noeuds", dossier.join("noeuds.json")] } } });
+        let mcp = json!({ "mcpServers": { "noeuds": { "command": moi, "args": ["noeuds", dossier] } } });
         // La consigne de résumé, donnée à chaque compactage (le sien comme le nôtre) par un crochet.
         let crochet = format!("'{}' resume", moi.replace('\'', "'\\''"));
         let reglages = json!({ "hooks": { "PreCompact": [{ "hooks": [{ "type": "command", "command": crochet }] }] } });
@@ -358,6 +361,10 @@ mod tests {
         assert!(texte.starts_with("# Tuteur"));
         assert!(texte.contains("## L'objectif de la personne\n\nDécrocher le stage."));
         assert!(texte.ends_with("## Son point de départ\n\nLes additions.\n"));
+        // Partir de ses notions : le tuteur lit où les trouver.
+        let texte = consignes(&json!({ "objectif": "La chimie.", "depart": "", "depuis_notions": true }));
+        assert!(texte.contains("## Son point de départ\n\nCe qu'elle a déjà appris dans ses autres parcours") && texte.contains("lister_noeuds_d_un_parcours"));
+        assert!(texte.ends_with("pas une notion qu'elle a apprise là-bas.\n"));
     }
 
     #[test]
@@ -369,9 +376,9 @@ mod tests {
         assert_eq!(option(&commande, "--tools"), "");
         assert_eq!(option(&commande, "--resume"), "abc");
         assert!(!tuteur().commande(Path::new("/donnees/parcours/x"), None, false).iter().any(|a| a == "--resume"));
-        // Son seul serveur MCP : ce programme, branché sur les nœuds du parcours.
+        // Son seul serveur MCP : ce programme, branché sur le parcours.
         let mcp: Value = serde_json::from_str(option(&commande, "--mcp-config")).unwrap();
-        assert_eq!(mcp["mcpServers"]["noeuds"]["args"], json!(["noeuds", "/donnees/parcours/x/noeuds.json"]));
+        assert_eq!(mcp["mcpServers"]["noeuds"]["args"], json!(["noeuds", "/donnees/parcours/x"]));
         // La clé de Gemini reste au back : le tuteur ne la reçoit pas. Le jeton de Claude, lui, est pour lui.
         assert!(!ENVIRONNEMENT.contains(&"APPRENDRE_GEMINI_CLE"));
         assert!(ENVIRONNEMENT.contains(&"CLAUDE_CODE_OAUTH_TOKEN"));

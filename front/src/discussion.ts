@@ -77,7 +77,7 @@ export async function ouvrir(identifiant: string, avertissement?: string): Promi
   montrer(false);
   fil.textContent = "";
   $("cadre-objectif").textContent = p.objectif;
-  $("cadre-depart").textContent = p.depart;
+  $("cadre-depart").textContent = p.depuis_notions ? "Mes notions : ce que j'ai appris dans mes autres parcours." : p.depart;
   majNoeuds(p.noeuds);
   p.messages.forEach(afficherMessage);
   attendre(p.en_cours);

@@ -8,6 +8,8 @@ Quand on peine à apprendre quelque chose, c'est presque toujours qu'une explica
 
 On crée un **parcours** : un objectif (une offre de stage entière, par exemple) et un point de départ (« les additions et les multiplications »). Un tuteur choisit alors la prochaine notion, l'explique, pose une petite question, et quand elle est comprise l'enregistre comme un **nœud** : un titre et l'explication donnée. Les nœuds se relisent d'un clic, depuis leur liste ou depuis leur nom dans la discussion.
 
+On peut suivre plusieurs parcours. Ce qu'on a appris dans l'un est appris pour les autres : le tuteur d'un parcours lit les notions des autres parcours de la même personne, ne les réexplique pas, et s'appuie dessus en disant où elles ont été apprises. Une notion reste dans le parcours où elle a été apprise. À la création, la case « Partir de mes notions » (proposée dès qu'on a appris quelque chose) remplace le point de départ écrit : le tuteur commence par la première notion qui manque.
+
 ```
 src/              le back, en Rust : un seul programme
   main.rs         l'entrée : le serveur, et les deux services qu'il rend lui-même au tuteur
@@ -19,7 +21,7 @@ src/              le back, en Rust : un seul programme
   personnes.rs    les personnes, ce qu'elles consomment, leurs limites par mois
   depot.rs        les parcours sur le disque, chacun à une personne
   noeuds.rs       les nœuds d'un parcours
-  mcp.rs          le seul outil du tuteur : un serveur MCP (lister_noeuds, creer_noeud)
+  mcp.rs          le seul outil du tuteur : un serveur MCP (les nœuds du parcours, et ceux des autres parcours de la personne, à lire)
   dictee.rs       fait transcrire un enregistrement par Gemini
   enregistrements.rs  garde chaque dictée : la voix, la demande à Gemini, sa réponse
 front/            la page, en TypeScript, assemblée par Vite
@@ -28,11 +30,12 @@ front/            la page, en TypeScript, assemblée par Vite
   src/            app.ts (l'entrée), discussion.ts, dictee.ts, noeuds.ts, markdown.ts, api.ts, gestion.ts
 tuteur/           ce qu'on injecte au tuteur, et rien d'autre (compilé dans le programme)
   REGLES.md       ses consignes
+  DEPUIS_NOTIONS.md  son point de départ quand la personne part de ses notions
   RESUME.md       la consigne suivie quand sa session est résumée
 tests/            le serveur de bout en bout, avec un faux Claude, un faux portier et un faux Gemini
 ```
 
-Le tuteur est un Claude Code sans écran (`claude -p`), lancé par le back à chaque message et qui reprend la session du parcours (`--resume`). Il est isolé de la machine où il tourne : son prompt système est remplacé par `REGLES.md` suivi de l'objectif et du point de départ, il n'a aucun outil intégré (ni fichiers, ni commandes, ni web), aucun réglage ni `CLAUDE.md`, aucune compétence, et un seul serveur MCP, servi par le back lui-même (`learnanything noeuds <fichier>`) et branché sur les nœuds du parcours. Seule sa connexion au compte Claude vient d'ailleurs : de la machine quand on lance le back à la main, d'un jeton quand il tourne en conteneur.
+Le tuteur est un Claude Code sans écran (`claude -p`), lancé par le back à chaque message et qui reprend la session du parcours (`--resume`). Il est isolé de la machine où il tourne : son prompt système est remplacé par `REGLES.md` suivi de l'objectif et du point de départ, il n'a aucun outil intégré (ni fichiers, ni commandes, ni web), aucun réglage ni `CLAUDE.md`, aucune compétence, et un seul serveur MCP, servi par le back lui-même (`learnanything noeuds <dossier du parcours>`). Ce serveur lui donne quatre outils : `lister_noeuds` et `creer_noeud` pour les nœuds du parcours, `lister_parcours` et `lister_noeuds_d_un_parcours` pour lire les notions des autres parcours de la même personne (les titres, et l'explication de celles qu'il demande). Il n'atteint ni les conversations, ni les parcours de quelqu'un d'autre. Seule sa connexion au compte Claude vient d'ailleurs : de la machine quand on lance le back à la main, d'un jeton quand il tourne en conteneur.
 
 ### Ce que coûte la session
 
@@ -95,7 +98,7 @@ Sous `<données>/` : `personnes.json` (les deux limites par défaut ; pour chaqu
 
 Sous `<données>/dictees/` : les enregistrements de la dictée, rangés par mois (`2026-12/20261206T172003-1a2b3c4d.webm`), et `journal.jsonl`, une ligne par dictée : `le`, `personne`, `parcours`, `audio` (le fichier), `genre`, `octets`, `duree_navigateur` (ce que la page a mesuré), `demande` (le modèle et les réglages envoyés à Gemini, vocabulaire compris), `delai` (secondes d'attente), puis `texte`, `secondes` (ce que Gemini dit avoir écouté) et `reponse` (sa réponse entière), ou `erreur`.
 
-Sous `<données>/parcours/<id>/` : `parcours.json` (nom, objectif, départ, la personne à qui il est, session du tuteur, sa taille en jetons, heure du dernier tour), `noeuds.json` (les nœuds), `messages.jsonl` (la discussion affichée), `consignes.md` (le prompt du tuteur, réécrit à chaque message), `cout.json` (ce que la session a déjà coûté). L'historique que Claude Code garde de la session est dans `~/.claude/projects/` (`/claude/projects/` en conteneur) ; s'il disparaît, le tuteur ouvre une session neuve et retrouve ce qui a été appris dans les nœuds.
+Sous `<données>/parcours/<id>/` : `parcours.json` (nom, objectif, départ, `depuis_notions` quand la personne part de ses notions, la personne à qui il est, session du tuteur, sa taille en jetons, heure du dernier tour), `noeuds.json` (les nœuds), `messages.jsonl` (la discussion affichée), `consignes.md` (le prompt du tuteur, réécrit à chaque message), `cout.json` (ce que la session a déjà coûté). L'historique que Claude Code garde de la session est dans `~/.claude/projects/` (`/claude/projects/` en conteneur) ; s'il disparaît, le tuteur ouvre une session neuve et retrouve ce qui a été appris dans les nœuds.
 
 ## En conteneur
 

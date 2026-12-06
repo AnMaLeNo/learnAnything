@@ -16,6 +16,8 @@ export interface Resume {
   nom: string;
   objectif: string;
   depart: string;
+  /** Le point de départ, ce sont les notions apprises dans ses autres parcours. */
+  depuis_notions: boolean;
   noeuds: number;
 }
 

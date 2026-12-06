@@ -103,6 +103,9 @@ header select {
   padding: 0.5rem 0.65rem;
 }
 #creation textarea { resize: vertical; }
+#creation label.case { font-weight: 400; margin: 0.3rem 0 0.5rem; }
+#creation label.case input { width: auto; margin-right: 0.35rem; }
+#creation label.case span { margin-left: 1.6rem; }
 .ligne { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 1rem; }
 .alerte { color: var(--alerte); }
 #panne { text-align: center; margin: 2rem 1rem; }

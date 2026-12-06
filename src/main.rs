@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! learnanything                    lance le serveur
-//! learnanything noeuds <fichier>   le serveur MCP du tuteur, branché sur les nœuds d'un parcours
+//! learnanything noeuds <dossier>   le serveur MCP du tuteur, branché sur un parcours (son dossier)
 //! learnanything resume             écrit la consigne de résumé (pour le crochet de compactage de Claude Code)
 //! ```
 //!
@@ -50,10 +50,10 @@ fn main() {
     let arguments: Vec<String> = env::args().skip(1).collect();
     match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => {}
-        ["noeuds", fichier] => return mcp::servir(Path::new(fichier)),
+        ["noeuds", dossier] => return mcp::servir(Path::new(dossier)),
         ["resume"] => return print!("{RESUME}"),
         _ => {
-            eprintln!("usage : learnanything | learnanything noeuds <fichier des nœuds (.json)> | learnanything resume");
+            eprintln!("usage : learnanything | learnanything noeuds <dossier du parcours> | learnanything resume");
             exit(2);
         }
     }

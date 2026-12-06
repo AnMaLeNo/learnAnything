@@ -4,7 +4,7 @@
 //! GET  /                                  le front (et ses fichiers)
 //! GET  /api/moi                           la personne connectée, et si elle a atteint ses limites du mois
 //! GET  /api/parcours                      la liste de ses parcours
-//! POST /api/parcours                      {"nom", "objectif", "depart"} : crée un parcours
+//! POST /api/parcours                      {"nom", "objectif", "depart", "depuis_notions"} : crée un parcours
 //! GET  /api/parcours/<id>                 sa conversation, ses nœuds, et s'il est en train de répondre
 //! POST /api/parcours/<id>/messages        {"texte": …} : envoie un message au tuteur ; la réponse arrive au
 //!                                         fil de l'eau (text/event-stream : chaque événement a son numéro,
@@ -168,7 +168,8 @@ async fn creer(State(app): State<App>, Moi(moi): Moi, entetes: HeaderMap, corps:
         Err(refus) => return refus,
     };
     let champ = |nom: &str| corps.get(nom).and_then(Value::as_str).unwrap_or("").to_string();
-    match app.depot.creer(&champ("nom"), &champ("objectif"), &champ("depart"), &moi.id) {
+    let depuis_notions = corps.get("depuis_notions") == Some(&json!(true));
+    match app.depot.creer(&champ("nom"), &champ("objectif"), &champ("depart"), depuis_notions, &moi.id) {
         Ok(identifiant) => match app.depot.resume(&identifiant) {
             Ok(resume) => rendre(StatusCode::CREATED, resume),
             Err(e) => e.into_response(),

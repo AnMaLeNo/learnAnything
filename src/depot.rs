@@ -2,10 +2,12 @@
 //!
 //! Un parcours, c'est un objectif, un point de départ, les nœuds (les notions apprises) et une
 //! conversation avec le tuteur. Il appartient à une personne (voir `personnes.rs`), et elle seule
-//! le voit. Chacun a son dossier sous `<données>/parcours/<id>/` :
+//! le voit. Son tuteur, lui, lit aussi les nœuds des autres parcours de la même personne (voir
+//! `mcp.rs`) : ce qu'elle a appris ailleurs n'est pas à réapprendre. Chacun a son dossier sous `<données>/parcours/<id>/` :
 //!
 //! ```text
-//! parcours.json    son nom, son objectif, son point de départ, la personne à qui il est,
+//! parcours.json    son nom, son objectif, son point de départ (un texte, et `depuis_notions` quand
+//!                  elle part des notions de ses autres parcours), la personne à qui il est,
 //!                  la session du tuteur, la taille de cette session (en jetons) et
 //!                  l'heure du dernier tour
 //! noeuds.json      les nœuds (écrit par le serveur MCP du tuteur seulement)
@@ -47,6 +49,13 @@ impl Depot {
         Ok(Self { racine, verrou: Mutex::new(()) })
     }
 
+    /// Le dépôt dont `dossier` est un parcours, et l'identifiant de ce parcours : c'est ainsi que le
+    /// serveur MCP du tuteur, lancé sur un parcours, retrouve les autres.
+    pub fn autour(dossier: &Path) -> Option<(Self, String)> {
+        let identifiant = dossier.file_name()?.to_str()?.to_string();
+        Some((Self { racine: dossier.parent()?.to_path_buf(), verrou: Mutex::new(()) }, identifiant))
+    }
+
     /// Le dossier d'un parcours existant. Avec `personne`, le parcours doit être le sien : celui
     /// d'un autre est introuvable pour elle.
     pub fn dossier(&self, identifiant: &str, personne: Option<&str>) -> Result<PathBuf, Introuvable> {
@@ -67,16 +76,22 @@ impl Depot {
 
     /// Crée un parcours et rend son identifiant, tiré de son nom. Refuse, avec un message fait pour
     /// être montré, un nom, un objectif ou un point de départ vide.
-    pub fn creer(&self, nom: &str, objectif: &str, depart: &str, personne: &str) -> Result<String, String> {
+    ///
+    /// `depuis_notions` : la personne part de ce qu'elle a appris dans ses autres parcours, et n'a
+    /// pas d'autre point de départ à donner.
+    pub fn creer(&self, nom: &str, objectif: &str, depart: &str, depuis_notions: bool, personne: &str) -> Result<String, String> {
         let nom: String = espaces_reduits(nom).chars().take(80).collect();
-        let (objectif, depart) = (objectif.trim(), depart.trim());
+        let (objectif, depart) = (objectif.trim(), if depuis_notions { "" } else { depart.trim() });
         if nom.is_empty() {
             return Err("Le nom du parcours est vide.".into());
         }
         if objectif.is_empty() {
             return Err("L'objectif est vide.".into());
         }
-        if depart.is_empty() {
+        if depuis_notions && self.lister(Some(personne)).iter().all(|p| p["noeuds"] == json!(0)) {
+            return Err("Tu n'as encore appris aucune notion dans un autre parcours : donne un point de départ.".into());
+        }
+        if depart.is_empty() && !depuis_notions {
             return Err("Le point de départ est vide.".into());
         }
         let mut base = String::new();
@@ -100,7 +115,7 @@ impl Depot {
             identifiant = format!("{base}-{n}");
         }
         let meta = json!({
-            "nom": nom, "objectif": objectif, "depart": depart, "personne": personne,
+            "nom": nom, "objectif": objectif, "depart": depart, "depuis_notions": depuis_notions, "personne": personne,
             "cree_le": maintenant(), "session": null
         });
         ecrire_json(&self.racine.join(&identifiant).join("parcours.json"), &meta)
@@ -141,6 +156,7 @@ impl Depot {
             "nom": meta["nom"].as_str().unwrap_or(identifiant),
             "objectif": meta["objectif"].as_str().unwrap_or(""),
             "depart": meta["depart"].as_str().unwrap_or(""),
+            "depuis_notions": meta["depuis_notions"] == json!(true),
             "cree_le": meta["cree_le"].as_str().unwrap_or(""),
             "noeuds": self.noeuds(identifiant).len(),
         }))

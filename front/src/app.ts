@@ -11,6 +11,14 @@ import { brancherNoeuds } from "./noeuds";
 
 const saisie = $<HTMLTextAreaElement>("texte");
 const choix = $<HTMLSelectElement>("choix");
+const depart = $<HTMLInputElement>("depart");
+const depuisNotions = $<HTMLInputElement>("depuis-notions");
+
+// « Partir de mes notions » remplace le point de départ écrit : le tuteur part de ce qui est appris ailleurs.
+function majDepart(): void {
+  depart.hidden = depuisNotions.checked;
+  depart.required = !depuisNotions.checked;
+}
 
 async function demarrer(): Promise<void> {
   await lireCompte();
@@ -19,6 +27,13 @@ async function demarrer(): Promise<void> {
   for (const p of parcours) choix.add(new Option(p.nom, p.id));
   choix.hidden = !parcours.length;
   $("annuler").hidden = !parcours.length;
+  // La case ne se propose qu'à qui a déjà appris quelque chose, et elle n'est jamais cochée d'avance.
+  const apprises = parcours.reduce((somme, p) => somme + p.noeuds, 0);
+  $("depuis-notions-ligne").hidden = !apprises;
+  $("depuis-notions-detail").textContent =
+    `tu pars de ce que tu as appris dans tes autres parcours (${apprises} notion${apprises > 1 ? "s" : ""}), sans autre point de départ`;
+  depuisNotions.checked = false;
+  majDepart();
   if (!parcours.length) return montrer(true);
   const memoire = localStorage.getItem("parcours");
   await ouvrir(parcours.find((p) => p.id === memoire)?.id ?? parcours[parcours.length - 1].id);
@@ -27,6 +42,7 @@ async function demarrer(): Promise<void> {
 // ------------------------------------------------------------------ Les parcours
 
 choix.addEventListener("change", () => void ouvrir(choix.value));
+depuisNotions.addEventListener("change", majDepart);
 $("nouveau").addEventListener("click", () => { montrer(true); $("nom").focus(); });
 $("annuler").addEventListener("click", () => montrer(false));
 $("creation").addEventListener("submit", async (e) => {
@@ -36,7 +52,8 @@ $("creation").addEventListener("submit", async (e) => {
     const cree = await api<Resume>("api/parcours", {
       nom: $<HTMLInputElement>("nom").value,
       objectif: $<HTMLTextAreaElement>("objectif").value,
-      depart: $<HTMLInputElement>("depart").value,
+      depart: depart.value,
+      depuis_notions: depuisNotions.checked,
     });
     localStorage.setItem("parcours", cree.id);
     await demarrer();

@@ -1,0 +1,1 @@
+Ce qu'elle a déjà appris dans ses autres parcours : `lister_parcours` et `lister_noeuds_d_un_parcours` te le donnent. Elle ne part donc pas de zéro : la première notion à lui apprendre est la première qui lui manque sur le chemin de l'objectif, pas une notion qu'elle a apprise là-bas.
