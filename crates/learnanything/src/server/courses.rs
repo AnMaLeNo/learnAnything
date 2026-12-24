@@ -119,14 +119,14 @@ pub async fn say(
     if !app.store.has_said(&id, &message.key)? {
         allowed(&app, &person)?;
     }
-    app.classroom.say(&id, text, &message.key)?;
+    app.classroom.say(person.id, &id, text, &message.key)?;
     Ok(StatusCode::ACCEPTED)
 }
 
 pub async fn retry(State(app): Shared, Learner(person): Learner, Path(id): Path<String>) -> Answer<StatusCode> {
     find(&app, &person, &id)?;
     allowed(&app, &person)?;
-    app.classroom.retry(&id)?;
+    app.classroom.retry(person.id, &id)?;
     Ok(StatusCode::ACCEPTED)
 }
 

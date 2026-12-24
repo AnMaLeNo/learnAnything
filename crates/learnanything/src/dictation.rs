@@ -2,6 +2,7 @@
 //!
 //! La clé reste ici : elle ne va ni à la page ni au tuteur, qui ne reçoit que le texte relu par la personne.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant as Stopwatch};
@@ -42,6 +43,17 @@ pub struct Dictation {
     recordings: PathBuf,
     /// Gemini n'accepte plus rien jusque-là.
     paused: Mutex<Option<Instant>>,
+    /// Les personnes dont une voix se transcrit. Une à la fois chacune : ce qu'elle coûte ne se sait qu'à la fin.
+    speaking: Mutex<HashSet<i64>>,
+}
+
+/// Une personne dont la voix se transcrit, jusqu'à ce que ce soit fini.
+struct Speaking<'a>(&'a Mutex<HashSet<i64>>, i64);
+
+impl Drop for Speaking<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.1);
+    }
 }
 
 /// Une prise de voix.
@@ -59,6 +71,8 @@ pub struct Take<'a> {
 
 #[derive(Debug, PartialEq)]
 pub enum Missed {
+    /// Une autre voix de la même personne se transcrit déjà.
+    Busy,
     Paused(Instant),
     Failed,
     Store(store::Error),
@@ -138,7 +152,7 @@ pub fn accepted(content_type: &str) -> Option<&'static str> {
 impl Dictation {
     pub fn new(gemini: Option<Gemini>, recordings: PathBuf) -> reqwest::Result<Self> {
         let client = reqwest::Client::builder().timeout(PATIENCE).build()?;
-        Ok(Self { gemini, client, recordings, paused: Mutex::default() })
+        Ok(Self { gemini, client, recordings, paused: Mutex::default(), speaking: Mutex::default() })
     }
 
     /// Où en est la dictée, pour tout le monde, et quand elle revient si elle est en pause.
@@ -159,6 +173,10 @@ impl Dictation {
         if let (_, Some(until)) = self.state(now) {
             return Err(Missed::Paused(until));
         }
+        if !self.speaking.lock().unwrap_or_else(PoisonError::into_inner).insert(take.person) {
+            return Err(Missed::Busy);
+        }
+        let _speaking = Speaking(&self.speaking, take.person);
         let settings = settings(take.language, take.notions);
         // La voix d'abord : si la suite échoue, la trace reste.
         let recording = self.keep(take.audio, take.mime, now).await;

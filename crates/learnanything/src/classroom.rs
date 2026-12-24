@@ -27,6 +27,9 @@ const REMEMBERED: u32 = 14;
 const REREAD: u32 = 30;
 /// Les tours en même temps, sur toute la machine : chacun lance un Claude Code de quelques centaines de mégaoctets.
 const SEATS: usize = 6;
+/// Les tours en même temps pour une même personne. Ce qu'un tour coûte ne se sait qu'à la fin : sans cette borne, cent demandes
+/// d'un coup passeraient toutes sous la limite du mois.
+const EACH: usize = 2;
 /// Au-delà, Claude n'a plus la session en cache : la résumer ne rapporte plus rien.
 const CACHED: Duration = Duration::from_secs(55 * 60);
 /// Une page qui a autant de retard sur le flux se rebranche et repart d'un état.
@@ -53,6 +56,8 @@ struct Rooms {
 }
 
 struct Room {
+    /// À qui répond le tour en cours.
+    learner: Option<i64>,
     turn: Option<Turn>,
     /// De quoi arrêter le tour en cours, ou le résumé.
     lesson: Option<AbortHandle>,
@@ -78,6 +83,8 @@ enum Kept {
 pub enum Denied {
     /// Le tuteur répond déjà.
     Busy,
+    /// Il répond déjà à cette personne dans d'autres parcours.
+    Elsewhere,
     /// Il n'y a pas de réponse à relancer.
     Nothing,
     /// Le programme s'arrête.
@@ -100,6 +107,7 @@ pub struct Seat {
 impl Default for Room {
     fn default() -> Self {
         Self {
+            learner: None,
             turn: None,
             lesson: None,
             summary: None,
@@ -181,28 +189,29 @@ impl Classroom {
     /// Crée un parcours, que le tuteur ouvre aussitôt. L'un ne va pas sans l'autre : refusé, il n'en reste rien.
     pub fn create(self: &Arc<Self>, person: i64, course: &str, draft: &Draft) -> Result<(), Denied> {
         let mut rooms = self.rooms();
-        rooms.available(course)?;
+        rooms.available(person, course)?;
         self.store.create_course(person, course, draft, clock::now())?;
-        self.begin(&mut rooms, course, Ask::Opening)
+        self.begin(&mut rooms, person, course, Ask::Opening)
     }
 
     /// Donne un message au tuteur. Le même, reçu deux fois sous la même clé, n'est donné qu'une.
-    pub fn say(self: &Arc<Self>, course: &str, text: &str, key: &str) -> Result<(), Denied> {
+    pub fn say(self: &Arc<Self>, person: i64, course: &str, text: &str, key: &str) -> Result<(), Denied> {
         let mut rooms = self.rooms();
         if self.store.has_said(course, key)? {
             return Ok(());
         }
-        rooms.available(course)?;
+        rooms.available(person, course)?;
         self.drop_failure(&mut rooms, course)?;
         let entry = self.store.say(course, text, key, clock::now())?;
         rooms.enter(course).tell(Live::Entry { entry });
-        self.begin(&mut rooms, course, Ask::Answer(self.store.unanswered(course)?.join("\n\n")))
+        let unanswered = self.store.unanswered(course)?.join("\n\n");
+        self.begin(&mut rooms, person, course, Ask::Answer(unanswered))
     }
 
     /// Relance une réponse qui a échoué, ou qu'un arrêt brutal a emportée.
-    pub fn retry(self: &Arc<Self>, course: &str) -> Result<(), Denied> {
+    pub fn retry(self: &Arc<Self>, person: i64, course: &str) -> Result<(), Denied> {
         let mut rooms = self.rooms();
-        rooms.available(course)?;
+        rooms.available(person, course)?;
         let failed = self.drop_failure(&mut rooms, course)?;
         let unanswered = self.store.unanswered(course)?;
         let ask = if !unanswered.is_empty() {
@@ -214,7 +223,7 @@ impl Classroom {
         } else {
             return Err(Denied::Nothing);
         };
-        self.begin(&mut rooms, course, ask)
+        self.begin(&mut rooms, person, course, ask)
     }
 
     /// Retire de la discussion une réponse échouée que la suite remplace.
@@ -227,9 +236,10 @@ impl Classroom {
     }
 
     /// Le tour vit dans sa propre tâche : il va au bout même si toutes les pages se ferment.
-    fn begin(self: &Arc<Self>, rooms: &mut Rooms, course: &str, ask: Ask) -> Result<(), Denied> {
-        rooms.available(course)?;
+    fn begin(self: &Arc<Self>, rooms: &mut Rooms, person: i64, course: &str, ask: Ask) -> Result<(), Denied> {
+        rooms.available(person, course)?;
         let room = rooms.enter(course);
+        room.learner = Some(person);
         let turn = Turn { since: clock::now(), text: String::new() };
         room.turn = Some(turn.clone());
         room.tell(Live::Turn { turn: Some(turn) });
@@ -413,6 +423,7 @@ impl Classroom {
                 self.add(room, course, Content::Failure { text, retry_at });
             }
             room.lesson = None;
+            room.learner = None;
             room.turn = None;
             room.tell(Live::Turn { turn: None });
         }
@@ -561,13 +572,16 @@ impl Classroom {
 }
 
 impl Rooms {
-    /// Un tour peut commencer dans ce parcours.
-    fn available(&self, course: &str) -> Result<(), Denied> {
+    /// Un tour peut commencer dans ce parcours, pour cette personne.
+    fn available(&self, person: i64, course: &str) -> Result<(), Denied> {
         if self.closing {
             return Err(Denied::Closing);
         }
         if self.open.get(course).is_some_and(|room| room.turn.is_some()) {
             return Err(Denied::Busy);
+        }
+        if self.open.values().filter(|room| room.learner == Some(person)).count() >= EACH {
+            return Err(Denied::Elsewhere);
         }
         Ok(())
     }

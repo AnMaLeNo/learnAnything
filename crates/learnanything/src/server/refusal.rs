@@ -72,6 +72,7 @@ impl From<Denied> for No {
         let busy = |message| Self::new(StatusCode::CONFLICT, Reason::Busy, message);
         match denied {
             Denied::Busy => busy("Le tuteur est déjà en train de répondre."),
+            Denied::Elsewhere => busy("Le tuteur te répond déjà dans d'autres parcours. Attends qu'il ait fini."),
             Denied::Nothing => busy("Il n'y a rien à réessayer : le tuteur a répondu."),
             Denied::Closing => Self::unavailable("L'appli redémarre. Réessaie dans un instant."),
             Denied::Store(error) => error.into(),

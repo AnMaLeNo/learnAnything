@@ -52,6 +52,10 @@ pub async fn dictate(
     };
     match app.dictation.transcribe(&app.store, take).await {
         Ok(text) => Ok(Json(Transcript { text })),
+        Err(Missed::Busy) => {
+            let message = "Une autre dictée est en train d'être transcrite. Attends qu'elle ait fini.";
+            Err(No::new(StatusCode::CONFLICT, Reason::Busy, message))
+        }
         Err(Missed::Paused(until)) => {
             let when = clock::soon(until, clock::now());
             let message = format!("La dictée est en pause : elle revient {when}. En attendant, écris au clavier.");
