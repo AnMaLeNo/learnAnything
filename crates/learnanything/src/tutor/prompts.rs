@@ -38,8 +38,8 @@ pub fn system(lesson: &Lesson) -> String {
     )
 }
 
-/// Un message, avec ce qu'elle a appris dans ses autres parcours depuis le précédent.
-pub fn message(ask: &Ask, news: &Elsewhere) -> String {
+/// Un message, avec ce que l'appli a à dire : ce qu'elle a appris dans ses autres parcours depuis le précédent, une note.
+pub fn message(ask: &Ask, news: &Elsewhere, note: Option<&str>) -> String {
     let mut told = match ask {
         Ask::Opening => "La personne vient d'ouvrir ce parcours et attend ta première explication.".to_string(),
         Ask::Answer(_) => String::new(),
@@ -50,7 +50,19 @@ pub fn message(ask: &Ask, news: &Elsewhere) -> String {
         separate(&mut told);
         let _ = write!(told, "Elle a {when} dans ses autres parcours :\n{}", elsewhere(news));
     }
+    if let Some(note) = note {
+        separate(&mut told);
+        told.push_str(note);
+    }
     from_the_app(&told, ask)
+}
+
+/// Une notion qu'il a déclarée apprise, et dont on ne sait pas faire la fiche.
+pub fn unexplained(title: &str) -> String {
+    format!(
+        "« {title} » n'a pas été enregistrée : aucun de tes messages ne l'explique sous ce titre. Si elle est apprise, \
+         enregistre-la avec `creer_notion`."
+    )
 }
 
 /// Le premier message d'une session neuve, dans un parcours déjà commencé : ce que l'ancienne savait.
@@ -121,6 +133,7 @@ mod tests {
             language: Language::Ru,
             session: None,
             told: 0,
+            note: None,
         }
     }
 
@@ -147,18 +160,20 @@ mod tests {
 
     #[test]
     fn un_message_ordinaire_arrive_tel_quel() {
-        assert_eq!(message(&Ask::Answer("5 + 5 = 10".into()), &[]), "5 + 5 = 10");
+        assert_eq!(message(&Ask::Answer("5 + 5 = 10".into()), &[], None), "5 + 5 = 10");
     }
 
     #[test]
     fn ce_qui_s_apprend_ailleurs_accompagne_le_message() {
         assert_eq!(
-            message(&Ask::Answer("oui".into()), &statistics()),
+            message(&Ask::Answer("oui".into()), &statistics(), None),
             "<appli>\nElle a appris, depuis ton dernier message, dans ses autres parcours :\n\
              - « Statistiques » : Moyenne ; Médiane\n</appli>\n\noui"
         );
-        let opening = message(&Ask::Opening, &statistics());
+        let opening = message(&Ask::Opening, &statistics(), None);
         assert!(opening.contains("vient d'ouvrir ce parcours") && opening.contains("déjà appris dans ses autres"));
+        let noted = message(&Ask::Answer("oui".into()), &[], Some("Une note."));
+        assert_eq!(noted, "<appli>\nUne note.\n</appli>\n\noui");
     }
 
     #[test]

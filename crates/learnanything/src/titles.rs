@@ -21,14 +21,25 @@ pub fn same(a: &str, b: &str) -> bool {
     plain(a) == plain(b)
 }
 
+/// Le même titre, à un article ou une parenthèse près : « La pente » et « Pente (d'une droite) ».
+pub fn alike(a: &str, b: &str) -> bool {
+    let core = |title: &str| plain(&without_article(split(&tidy(title)).0));
+    core(a) == core(b)
+}
+
+/// Un titre et ce qu'il dit entre parenthèses, à la fin.
+fn split(title: &str) -> (&str, Option<&str>) {
+    match title.strip_suffix(')').and_then(|t| t.rsplit_once(" (")) {
+        Some((name, aside)) => (name, Some(aside)),
+        None => (title, None),
+    }
+}
+
 /// Les mots qui désignent une notion dans un texte, d'après son titre. « Erreur absolue moyenne (MAE) » se dit « erreur
 /// absolue moyenne » ou « MAE » ; « Variable (une lettre à la place d'un nombre) », seulement « variable ».
 pub fn terms(title: &str) -> Vec<String> {
     let title = tidy(title);
-    let (name, aside) = match title.strip_suffix(')').and_then(|t| t.rsplit_once(" (")) {
-        Some((name, aside)) => (name, Some(aside)),
-        None => (title.as_str(), None),
-    };
+    let (name, aside) = split(&title);
     let alias = aside.filter(|a| a.chars().count() <= LONGEST_ALIAS && a.split(' ').count() <= 3);
     [Some(name), alias].into_iter().flatten().map(without_article).filter(|t| t.chars().count() > 1).collect()
 }
@@ -52,6 +63,12 @@ mod tests {
     fn un_titre_se_reconnait_sans_ses_accents_ni_sa_casse() {
         assert!(same("Dérivée", "  derivee "));
         assert!(!same("Dérivée", "Dérivable"));
+    }
+
+    #[test]
+    fn un_titre_se_retrouve_a_un_article_pres() {
+        assert!(alike("La pente", "Pente (d'une droite)") && alike("L'écriture f(x)", "Écriture f(x)"));
+        assert!(!alike("La pente", "Le pendule"));
     }
 
     #[test]

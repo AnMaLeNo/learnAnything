@@ -61,8 +61,7 @@ pub async fn create(
     // Un parcours s'ouvre par une réponse du tuteur : sans elle, il resterait vide.
     allowed(&app, &person)?;
     let id = id::short();
-    app.store.create_course(person.id, &id, &draft, clock::now())?;
-    app.classroom.open(&id)?;
+    app.classroom.create(person.id, &id, &draft)?;
     Ok((StatusCode::CREATED, Json(find(&app, &person, &id)?)))
 }
 
@@ -81,10 +80,7 @@ pub async fn edit(
 
 pub async fn remove(State(app): Shared, Learner(person): Learner, Path(id): Path<String>) -> Answer<StatusCode> {
     let removed = app.store.remove_course(person.id, &id)?.ok_or_else(No::no_course)?;
-    app.classroom.close(&id);
-    if let Some(session) = &removed.session {
-        app.classroom.forget(session);
-    }
+    app.classroom.close(&id, removed.session.as_deref()).await;
     app.dictation.erase(&removed.recordings);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -119,7 +115,10 @@ pub async fn say(
     if message.key.is_empty() || message.key.len() > LONGEST_KEY {
         return Err(No::invalid("Ce message n'a pas de clé valable. Recharge la page."));
     }
-    allowed(&app, &person)?;
+    // Envoyé deux fois, le même message est accepté deux fois, même s'il a pris le reste du mois.
+    if !app.store.has_said(&id, &message.key)? {
+        allowed(&app, &person)?;
+    }
     app.classroom.say(&id, text, &message.key)?;
     Ok(StatusCode::ACCEPTED)
 }

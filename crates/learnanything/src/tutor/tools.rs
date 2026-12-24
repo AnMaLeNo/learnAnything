@@ -68,8 +68,8 @@ type Call = Extension<request::Parts>;
 struct NewNotion {
     /// Le nom court de la notion : « Multiplication », « Symbole Σ », « Moyenne arithmétique ».
     titre: String,
-    /// L'explication telle que tu l'as donnée à la personne et qu'elle a comprise, exemple et dessin compris, en Markdown.
-    /// Elle doit se suffire à elle-même : quelqu'un qui la relit seule doit retrouver la notion.
+    /// Son explication, courte, avec un exemple, en Markdown. Elle doit se suffire à elle-même : quelqu'un qui la relit seule
+    /// doit retrouver la notion.
     explication: String,
 }
 
@@ -96,8 +96,8 @@ type Answer = Result<String, String>;
 
 #[tool_router]
 impl Tools {
-    /// Enregistre une notion que la personne vient d'apprendre. Elle pourra rouvrir sa fiche plus tard pour relire
-    /// l'explication, si elle a oublié la notion.
+    /// Enregistre une notion que la personne connaît et que tu ne lui as pas expliquée sous un titre dans cette discussion.
+    /// Celles que tu as expliquées s'enregistrent dans ton message, par `> [!appris]`.
     #[tool]
     async fn creer_notion(&self, call: Call, Parameters(new): Parameters<NewNotion>) -> CallToolResult {
         self.answer(&call, |course| {

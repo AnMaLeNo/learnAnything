@@ -55,15 +55,10 @@ pub struct Partial {
     pub delta: Delta,
 }
 
+/// Ce qui s'ajoute. Seul un texte a un `text` : ni une signature, ni la fin d'un message.
 #[derive(Debug, Default, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Delta {
-    TextDelta {
-        text: String,
-    },
-    #[default]
-    #[serde(other)]
-    Other,
+pub struct Delta {
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -199,17 +194,19 @@ mod tests {
         };
         assert_eq!((init.tools.len(), init.mcp_servers[0].status.as_str()), (1, "connected"));
 
-        let Line::StreamEvent { event: Partial { delta: Delta::TextDelta { text } } } = read(
+        let Line::StreamEvent { event } = read(
             r#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" 2, car 5 "}},"session_id":"cf3c","parent_tool_use_id":null}"#,
         ) else {
             panic!()
         };
-        assert_eq!(text, " 2, car 5 ");
+        assert_eq!(event.delta.text.as_deref(), Some(" 2, car 5 "));
         for silent in [
             r#"{"type":"stream_event","event":{"type":"message_stop"},"session_id":"cf3c"}"#,
             r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"signature_delta","signature":"x"}}}"#,
+            r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{}}}"#,
         ] {
-            assert!(matches!(read(silent), Line::StreamEvent { event: Partial { delta: Delta::Other } }));
+            let Line::StreamEvent { event } = read(silent) else { panic!() };
+            assert_eq!(event.delta.text, None);
         }
 
         let Line::RateLimitEvent { rate_limit_info: limit } = read(

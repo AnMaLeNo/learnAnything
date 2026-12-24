@@ -43,6 +43,7 @@ Dans `crates/learnanything/src` :
 | `server` | HTTP : qui est là, les routes, les refus, le flux d'un parcours, les fichiers de la page |
 | `classroom` | Les tours en cours, ce que voient les pages ouvertes, le résumé au repos, l'arrêt sans rien couper |
 | `tutor` | Lancer Claude Code, lire ce qu'il écrit, lui servir ses outils |
+| `speech`, `cards` | Lire dans son message les notions qu'il déclare apprises, et en tirer les fiches |
 | `dictation` | Gemini : transcrire, garder la voix, retenir quand il n'accepte plus rien |
 | `store` | La base SQLite. Personne d'autre n'écrit de SQL |
 | `identity` | Demander à portier à qui est une requête |
@@ -62,13 +63,25 @@ s'il n'a pas exactement les nôtres, le tour est arrêté. Reste une chose qu'on
 machine (et non un jeton), Claude Code lui donne l'adresse du compte connecté. Ce n'est le cas qu'en local, où la seule élève
 est la propriétaire du compte.
 
-**Ses outils, c'est nous.** Un serveur MCP en boucle locale, sur un port que personne d'autre n'écoute, un jeton neuf par tour
-qui n'ouvre que le parcours de ce tour :
+**Son message est la leçon.** Il a toujours la même forme (`tuteur/REGLES.md`, « La forme ») : son retour sur la réponse, la
+notion apprise, le titre de la suivante, son explication, sa question. L'appli y lit ce dont elle a besoin :
+
+- `> [!appris] Division`, seul sur sa ligne, enregistre la notion. Le programme retient cette ligne au passage, coupe le message
+  à cet endroit et y montre la notion ;
+- sa fiche est ce que le tuteur a écrit sous le titre `## Division`, jusqu'à la question, dans tous ses messages récents ;
+- `> [!question]` devient l'encadré « À toi », et le dernier titre, « En ce moment ».
+
+Avant, il enregistrait par un outil, en réécrivant l'explication. Mesuré avec le vrai Claude Code : le premier mot arrivait au
+bout de quinze secondes, parce que l'explication était écrite deux fois, et parce que la réponse qui suit un appel d'outil
+reste retenue cinq à sept secondes avant d'arriver d'un bloc. Ainsi, il arrive en deux secondes.
+
+**Ses outils, c'est nous.** Pour le reste, un serveur MCP en boucle locale, sur un port que personne d'autre n'écoute, un jeton
+neuf par tour qui n'ouvre que le parcours de ce tour :
 
 | Outil | |
 |---|---|
-| `creer_notion` | Enregistrer ce qui vient d'être compris |
-| `corriger_notion` | Remplacer une explication qui s'est révélée fausse, incomplète ou mal comprise |
+| `creer_notion` | Enregistrer une notion que la personne connaît déjà, et qu'il n'a pas expliquée ici |
+| `corriger_notion` | Remplacer une explication qui s'est révélée fausse, incomplète ou brouillonne |
 | `lister_notions` | Tout ce que la personne a appris, ici et dans ses autres parcours : des titres |
 | `relire_notion` | L'explication d'une notion d'ici |
 

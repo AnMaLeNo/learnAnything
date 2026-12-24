@@ -76,6 +76,14 @@ impl Store {
         next.query_map(params![course, after], entry)?.collect()
     }
 
+    /// Les derniers messages du tuteur, le plus récent d'abord.
+    pub fn taught(&self, course: &str, limit: u32) -> Result<Vec<String>> {
+        let db = self.db();
+        let mut taught =
+            db.prepare_cached("SELECT text FROM entries WHERE course = ? AND kind = 'tutor' ORDER BY id DESC LIMIT ?")?;
+        taught.query_map(params![course, limit], |row| row.get(0))?.collect()
+    }
+
     /// Retire le dernier élément si c'est une réponse échouée, et rend son numéro.
     pub fn drop_failure(&self, course: &str) -> Result<Option<i64>> {
         self.db()

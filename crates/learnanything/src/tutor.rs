@@ -22,7 +22,7 @@ use tokio::time::timeout;
 
 use crate::api::{AccountUsage, Instant, UsageWindow};
 use crate::{clock, config};
-use stream::{Block, Delta, Finish, Line, Quota, RateLimit, System};
+use stream::{Block, Finish, Line, Quota, RateLimit, System};
 
 /// La taille de session, en jetons, à laquelle Claude Code la résume de lui-même.
 const SUMMARIZE_AT: u64 = 150_000;
@@ -320,9 +320,7 @@ impl Reading {
             Line::System(system) if system.subtype == "init" => isolated(&system)?,
             Line::System(System { compact_metadata: Some(summary), .. }) => self.context = Some(summary.post_tokens),
             Line::StreamEvent { event } => {
-                if let Delta::TextDelta { text } = event.delta
-                    && !text.is_empty()
-                {
+                if let Some(text) = event.delta.text.filter(|text| !text.is_empty()) {
                     tell(Event::Text(text));
                 }
             }

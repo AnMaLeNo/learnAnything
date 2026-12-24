@@ -26,6 +26,8 @@ pub struct Lesson {
     pub session: Option<String>,
     /// La dernière notion d'un autre parcours dont le tuteur a entendu parler.
     pub told: i64,
+    /// Ce que l'appli a à lui dire avec le prochain message.
+    pub note: Option<String>,
 }
 
 /// Ce qu'un parcours supprimé laisse hors de la base.
@@ -131,7 +133,7 @@ impl Store {
     pub fn lesson(&self, course: &str) -> Result<Option<Lesson>> {
         self.db()
             .query_row(
-                "SELECT id, person, goal, start, language, session, told FROM courses WHERE id = ?",
+                "SELECT id, person, goal, start, language, session, told, note FROM courses WHERE id = ?",
                 [course],
                 |row| {
                     Ok(Lesson {
@@ -142,16 +144,32 @@ impl Store {
                         language: row.get(4)?,
                         session: row.get(5)?,
                         told: row.get(6)?,
+                        note: row.get(7)?,
                     })
                 },
             )
             .optional()
     }
 
-    /// Le tuteur tient cette session, et a entendu parler des notions des autres parcours jusqu'à `told`.
-    pub fn follow_session(&self, course: &str, session: &str, told: i64) -> Result<()> {
-        let change = "UPDATE courses SET session = ?, told = ? WHERE id = ?";
-        self.db().execute(change, params![session, told, course])?;
+    /// Le tuteur ouvre une session sous ce nom. Noté avant qu'elle existe : supprimer le parcours saura l'effacer.
+    pub fn open_session(&self, course: &str, session: &str) -> Result<()> {
+        self.db().execute("UPDATE courses SET session = ? WHERE id = ?", [session, course])?;
+        Ok(())
+    }
+
+    /// Le tuteur a répondu. Il a entendu parler des notions des autres parcours jusqu'à `told`, et a lu `note`.
+    pub fn set_told(&self, course: &str, told: i64, note: Option<&str>) -> Result<()> {
+        // Une note laissée pendant ce tour est pour le suivant.
+        let change = "UPDATE courses SET told = ?, note = iif(note IS ?, NULL, note) WHERE id = ?";
+        self.db().execute(change, params![told, note, course])?;
+        Ok(())
+    }
+
+    pub fn leave_note(&self, course: &str, note: &str) -> Result<()> {
+        self.db().execute(
+            "UPDATE courses SET note = iif(note IS NULL, ?1, note || char(10) || ?1) WHERE id = ?2",
+            [note, course],
+        )?;
         Ok(())
     }
 

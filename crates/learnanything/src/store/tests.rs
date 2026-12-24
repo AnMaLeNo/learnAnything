@@ -123,7 +123,7 @@ fn supprimer_un_parcours_efface_tout_sauf_ce_qu_il_a_coute() {
     let store = &scene.store;
     let notion = scene.learn("maths", "Addition");
     store.add_entry("maths", Content::Learned { notion: notion.id, title: notion.title }, 30).unwrap();
-    store.follow_session("maths", "session-1", 0).unwrap();
+    store.open_session("maths", "session-1").unwrap();
     store.spend(scene.alice.id, Expense::Lesson(0.5), "2026-12", 30).unwrap();
     let voice = DictationRecord { course: "maths".into(), recording: Some("a.webm".into()), ..Default::default() };
     store.keep_dictation(&voice).unwrap();
@@ -175,7 +175,7 @@ fn seule_une_grosse_session_laissee_au_repos_se_resume_et_une_fois() {
     active(150);
     store.set_context("maths", 5000).unwrap();
     assert_eq!(resting(), [""; 0], "sans session, il n'y a rien à résumer");
-    store.follow_session("maths", "s", 0).unwrap();
+    store.open_session("maths", "s").unwrap();
     assert_eq!(resting(), ["maths"]);
     store.set_context("maths", 900).unwrap();
     assert_eq!(resting(), [""; 0], "trop petite");
@@ -186,6 +186,20 @@ fn seule_une_grosse_session_laissee_au_repos_se_resume_et_une_fois() {
     assert_eq!(resting(), ["maths"]);
     active(250);
     assert_eq!(resting(), [""; 0], "elle y est encore");
+}
+
+#[test]
+fn une_note_au_tuteur_se_donne_une_fois() {
+    let scene = scene();
+    let store = &scene.store;
+    let note = || store.lesson("maths").unwrap().unwrap().note;
+    store.leave_note("maths", "un").unwrap();
+    let read = note();
+    store.leave_note("maths", "deux").unwrap();
+    store.set_told("maths", 0, read.as_deref()).unwrap();
+    assert_eq!(note().as_deref(), Some("un\ndeux"), "elle a changé pendant le tour : elle attend le suivant");
+    store.set_told("maths", 0, Some("un\ndeux")).unwrap();
+    assert_eq!(note(), None);
 }
 
 #[test]

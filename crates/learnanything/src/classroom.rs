@@ -12,15 +12,19 @@ use tokio::task::AbortHandle;
 
 use crate::api::{AccountUsage, Content, Instant, Live, Notion, Page, Trouble, Turn};
 use crate::config::Rest;
-use crate::store::{self, Expense, Lesson, Refused, Store};
+use crate::speech::{Said, Speech};
+use crate::store::{self, Draft, Expense, Lesson, Refused, Store};
+use crate::titles::tidy;
 use crate::tutor::prompts::{self, Ask};
 use crate::tutor::{Cause, End, Event, Failure, Launch, Outcome, Session, Tutor};
-use crate::{clock, id};
+use crate::{cards, clock, id};
 
 /// Ce qu'une page reçoit d'abord d'une discussion ; le reste vient en remontant.
 const FIRST_PAGE: u32 = 60;
 /// Ce qu'on rappelle de la discussion à une session neuve.
 const REMEMBERED: u32 = 14;
+/// Les messages du tuteur où l'on cherche l'explication d'une notion.
+const REREAD: u32 = 30;
 /// Les tours en même temps, sur toute la machine : chacun lance un Claude Code de quelques centaines de mégaoctets.
 const SEATS: usize = 6;
 /// Au-delà, Claude n'a plus la session en cache : la résumer ne rapporte plus rien.
@@ -50,10 +54,13 @@ struct Rooms {
 
 struct Room {
     turn: Option<Turn>,
-    /// De quoi arrêter le tour en cours.
+    /// De quoi arrêter le tour en cours, ou le résumé.
     lesson: Option<AbortHandle>,
-    /// Les notions que le tuteur vient d'enregistrer, dans l'ordre : elles se montrent quand il lit que c'est fait, donc
-    /// après ce qu'il a écrit avant.
+    summary: Option<AbortHandle>,
+    /// Le message que le tuteur est en train d'écrire.
+    speech: Speech,
+    /// Les notions qu'il vient d'enregistrer ou de corriger par un outil, dans l'ordre : elles se montrent quand il lit que
+    /// c'est fait, donc après ce qu'il a écrit avant.
     learned: VecDeque<(Notion, Kept)>,
     pages: broadcast::Sender<Live>,
     /// Qui se sert de la session du tuteur : un tour, ou un résumé.
@@ -95,6 +102,8 @@ impl Default for Room {
         Self {
             turn: None,
             lesson: None,
+            summary: None,
+            speech: Speech::default(),
             learned: VecDeque::new(),
             pages: broadcast::channel(BACKLOG).0,
             session: Arc::default(),
@@ -166,9 +175,11 @@ impl Classroom {
 
     // Les tours.
 
-    /// Le tuteur ouvre un parcours qui vient d'être créé.
-    pub fn open(self: &Arc<Self>, course: &str) -> Result<(), Denied> {
+    /// Crée un parcours, que le tuteur ouvre aussitôt. L'un ne va pas sans l'autre : refusé, il n'en reste rien.
+    pub fn create(self: &Arc<Self>, person: i64, course: &str, draft: &Draft) -> Result<(), Denied> {
         let mut rooms = self.rooms();
+        rooms.available(course)?;
+        self.store.create_course(person, course, draft, clock::now())?;
         self.begin(&mut rooms, course, Ask::Opening)
     }
 
@@ -238,7 +249,12 @@ impl Classroom {
         loop {
             let (text, told) = self.compose(&lesson, ask, known.is_none()).map_err(broken)?;
             let name = known.clone().unwrap_or_else(id::uuid);
-            let session = if known.is_some() { Session::Resume(&name) } else { Session::New(&name) };
+            let session = if known.is_some() {
+                Session::Resume(&name)
+            } else {
+                self.store.open_session(course, &name).map_err(broken)?;
+                Session::New(&name)
+            };
             let launch = Launch { system: &system, session, pass: &pass.secret };
             let mut spoke = false;
             let Outcome { end, dollars, context } = self
@@ -250,7 +266,7 @@ impl Classroom {
                 .await;
             self.settle(&lesson, Expense::Lesson(dollars), context);
             if spoke || end == End::Finished {
-                self.store.follow_session(course, &name, told).map_err(broken)?;
+                self.store.set_told(course, told, lesson.note.as_deref()).map_err(broken)?;
             }
             match end {
                 End::Finished if spoke => return Ok(()),
@@ -270,7 +286,7 @@ impl Classroom {
         let course = &lesson.course;
         let (news, told) = self.store.learned_elsewhere(course, if fresh { 0 } else { lesson.told })?;
         if !fresh || *ask == Ask::Opening {
-            return Ok((prompts::message(ask, &news), told));
+            return Ok((prompts::message(ask, &news, lesson.note.as_deref()), told));
         }
         let mut recent = self.store.page(course, None, REMEMBERED)?.entries;
         // Le message auquel il répond vient à part, à la fin.
@@ -284,26 +300,70 @@ impl Classroom {
         let mut rooms = self.rooms();
         let Some(room) = rooms.open.get_mut(course) else { return };
         match event {
-            Event::Text(text) => {
-                if let Some(turn) = &mut room.turn {
-                    turn.text.push_str(&text);
-                }
-                room.tell(Live::Text { text });
+            Event::Text(more) => {
+                let said = room.speech.hear(&more);
+                self.voice(room, course, said);
             }
-            Event::Message(text) => {
-                if let Some(turn) = &mut room.turn {
-                    turn.text.clear();
-                }
-                self.add(room, course, Content::Tutor { text });
+            Event::Message(whole) => {
+                let said = room.speech.end(&whole);
+                self.voice(room, course, said);
+                self.close_message(room, course);
             }
-            Event::Done => self.show(room, course),
+            Event::Done => self.show_kept(room, course),
             Event::Account(usage) => *locked(&self.account) = Some(usage),
         }
     }
 
-    /// Montre la plus ancienne des notions enregistrées qui ne l'est pas encore.
-    fn show(&self, room: &mut Room, course: &str) {
-        let Some((notion, kept)) = room.learned.pop_front() else { return };
+    fn voice(&self, room: &mut Room, course: &str, said: Vec<Said>) {
+        for said in said {
+            match said {
+                Said::Text(text) => {
+                    if let Some(turn) = &mut room.turn {
+                        turn.text.push_str(&text);
+                    }
+                    room.tell(Live::Text { text });
+                }
+                Said::Learned(title) => {
+                    self.close_message(room, course);
+                    match self.declare(course, &tidy(&title)) {
+                        Ok(Some(notion)) => self.show(room, course, notion, Kept::New),
+                        Ok(None) => {}
+                        Err(e) => tracing::error!("parcours {course} : la notion « {title} » est perdue : {e}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ce qui est écrit jusqu'ici devient un élément de la discussion.
+    fn close_message(&self, room: &mut Room, course: &str) {
+        let written = room.turn.as_mut().map(|turn| std::mem::take(&mut turn.text)).unwrap_or_default();
+        let text = written.trim();
+        if !text.is_empty() {
+            self.add(room, course, Content::Tutor { text: text.into() });
+        }
+    }
+
+    /// Enregistre une notion que le tuteur déclare apprise, avec ce qu'il en a écrit. Il ne lit pas la réponse : si la fiche ne
+    /// peut pas se faire, il l'apprendra avec le prochain message.
+    fn declare(&self, course: &str, title: &str) -> store::Result<Option<Notion>> {
+        let taught = self.store.taught(course, REREAD)?;
+        let Some(explanation) = cards::explanation(taught.iter().rev().map(String::as_str), title) else {
+            self.store.leave_note(course, &prompts::unexplained(title))?;
+            return Ok(None);
+        };
+        // Déjà enregistrée : il l'a déclarée deux fois, et il n'y a rien à dire.
+        Ok(self.store.learn(course, title, &explanation, clock::now())?.ok())
+    }
+
+    /// Montre la plus ancienne des notions enregistrées par un outil qui ne l'est pas encore.
+    fn show_kept(&self, room: &mut Room, course: &str) {
+        if let Some((notion, kept)) = room.learned.pop_front() {
+            self.show(room, course, notion, kept);
+        }
+    }
+
+    fn show(&self, room: &Room, course: &str, notion: Notion, kept: Kept) {
         let (id, title) = (notion.id, notion.title.clone());
         room.tell(Live::Notion { notion });
         self.add(
@@ -328,8 +388,10 @@ impl Classroom {
         let mut rooms = self.rooms();
         if let Some(room) = rooms.open.get_mut(course) {
             while !room.learned.is_empty() {
-                self.show(room, course);
+                self.show_kept(room, course);
             }
+            // Un message coupé en route n'est pas gardé : il sera repris.
+            room.speech = Speech::default();
             if let Err(failure) = outcome {
                 let now = clock::now();
                 self.report(course, &failure.detail, now);
@@ -415,7 +477,11 @@ impl Classroom {
             match self.store.at_rest(ago(CACHED), ago(self.rest.after), self.rest.above) {
                 Ok(courses) => {
                     for course in courses {
-                        self.summarize(&course).await;
+                        let classroom = self.clone();
+                        let resting = course.clone();
+                        let summary = tokio::spawn(async move { classroom.summarize(&resting).await });
+                        self.rooms().enter(&course).summary = Some(summary.abort_handle());
+                        let _ = summary.await;
                     }
                 }
                 Err(e) => tracing::error!("les parcours au repos ne se lisent pas : {e}"),
@@ -447,16 +513,22 @@ impl Classroom {
 
     // La fin.
 
-    /// Ferme un parcours qu'on supprime : son tour s'arrête, ses pages se débranchent.
-    pub fn close(&self, course: &str) {
-        if let Some(lesson) = self.rooms().open.remove(course).and_then(|room| room.lesson) {
-            lesson.abort();
+    /// Ferme un parcours supprimé : ce que le tuteur y faisait s'arrête, ses pages se débranchent, sa session s'efface.
+    pub async fn close(&self, course: &str, session: Option<&str>) {
+        let held = {
+            let mut rooms = self.rooms();
+            let room = rooms.enter(course);
+            for work in [room.lesson.take(), room.summary.take()].into_iter().flatten() {
+                work.abort();
+            }
+            room.session.clone()
+        };
+        // Quand la session se libère, le Claude Code qui l'écrivait est mort : elle ne reviendra pas.
+        let _held = held.lock().await;
+        if let Some(session) = session {
+            self.tutor.forget(session);
         }
-    }
-
-    /// Efface la session d'un parcours supprimé.
-    pub fn forget(&self, session: &str) {
-        self.tutor.forget(session);
+        self.rooms().open.remove(course);
     }
 
     /// N'accepte plus de tour, et attend la fin de ceux qui courent.

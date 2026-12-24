@@ -3,6 +3,7 @@
 //! `docs/architecture.md` dit comment l'ensemble tient ; chaque module dit sa part.
 
 pub mod api;
+mod cards;
 mod classroom;
 mod clock;
 pub mod config;
@@ -12,6 +13,7 @@ mod identity;
 mod language;
 mod limits;
 mod server;
+mod speech;
 pub mod store;
 mod titles;
 mod tutor;

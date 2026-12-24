@@ -33,7 +33,9 @@ CREATE TABLE courses (
     context    INTEGER NOT NULL DEFAULT 0,
     rested_at  INTEGER NOT NULL DEFAULT 0,
     -- La dernière notion d'un autre parcours dont le tuteur a entendu parler.
-    told       INTEGER NOT NULL DEFAULT 0
+    told       INTEGER NOT NULL DEFAULT 0,
+    -- Ce que l'appli a à lui dire avec le prochain message.
+    note       TEXT
 ) STRICT;
 CREATE INDEX courses_of ON courses (person);
 
