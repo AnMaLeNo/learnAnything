@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::sync::{Notify, Semaphore, broadcast};
 use tokio::task::AbortHandle;
 
-use crate::api::{AccountUsage, Content, Instant, Live, Notion, Page, Trouble, Turn};
+use crate::api::{AccountUsage, Content, Entry, Instant, Live, Notion, Page, Trouble, Turn};
 use crate::config::Rest;
 use crate::speech::{Said, Speech};
 use crate::store::{self, Draft, Expense, Lesson, Refused, Store};
@@ -161,12 +161,15 @@ impl Classroom {
     /// Branche une page : l'état de la discussion depuis l'élément `after` (ou ses derniers éléments), puis ce qui arrive.
     pub fn watch(&self, course: &str, after: Option<i64>) -> store::Result<Seat> {
         let mut rooms = self.rooms();
-        let page = match after {
-            Some(after) => Page { entries: self.store.since(course, after)?, earlier: true },
+        let next = after.map(|after| self.store.since(course, after)).transpose()?.flatten();
+        let follows = next.is_some();
+        let page = match next {
+            Some(entries) => Page { entries, earlier: true },
+            // Rien de donné, ou un élément qui n'est plus là : la page repart de la fin.
             None => self.store.page(course, None, FIRST_PAGE)?,
         };
         let room = rooms.enter(course);
-        Ok(Seat { opened: Live::Opened { page, turn: room.turn.clone() }, next: room.pages.subscribe() })
+        Ok(Seat { opened: Live::Opened { page, follows, turn: room.turn.clone() }, next: room.pages.subscribe() })
     }
 
     pub fn is_answering(&self, course: &str) -> bool {
@@ -190,26 +193,37 @@ impl Classroom {
             return Ok(());
         }
         rooms.available(course)?;
+        self.drop_failure(&mut rooms, course)?;
         let entry = self.store.say(course, text, key, clock::now())?;
         rooms.enter(course).tell(Live::Entry { entry });
-        self.begin(&mut rooms, course, Ask::Answer(text.into()))
+        self.begin(&mut rooms, course, Ask::Answer(self.store.unanswered(course)?.join("\n\n")))
     }
 
     /// Relance une réponse qui a échoué, ou qu'un arrêt brutal a emportée.
     pub fn retry(self: &Arc<Self>, course: &str) -> Result<(), Denied> {
         let mut rooms = self.rooms();
         rooms.available(course)?;
-        let failed = self.store.drop_failure(course)?;
-        let ask = match self.store.page(course, None, 1)?.entries.pop().map(|last| last.content) {
-            None => Ask::Opening,
-            Some(Content::Learner { text, .. }) => Ask::Answer(text),
-            Some(_) if failed.is_some() => Ask::Resume,
-            Some(_) => return Err(Denied::Nothing),
+        let failed = self.drop_failure(&mut rooms, course)?;
+        let unanswered = self.store.unanswered(course)?;
+        let ask = if !unanswered.is_empty() {
+            Ask::Answer(unanswered.join("\n\n"))
+        } else if self.store.page(course, None, 1)?.entries.is_empty() {
+            Ask::Opening
+        } else if failed {
+            Ask::Resume
+        } else {
+            return Err(Denied::Nothing);
         };
+        self.begin(&mut rooms, course, ask)
+    }
+
+    /// Retire de la discussion une réponse échouée que la suite remplace.
+    fn drop_failure(&self, rooms: &mut Rooms, course: &str) -> store::Result<bool> {
+        let failed = self.store.drop_failure(course)?;
         if let Some(entry) = failed {
             rooms.enter(course).tell(Live::Dropped { entry });
         }
-        self.begin(&mut rooms, course, ask)
+        Ok(failed.is_some())
     }
 
     /// Le tour vit dans sa propre tâche : il va au bout même si toutes les pages se ferment.
@@ -289,8 +303,8 @@ impl Classroom {
             return Ok((prompts::message(ask, &news, lesson.note.as_deref()), told));
         }
         let mut recent = self.store.page(course, None, REMEMBERED)?.entries;
-        // Le message auquel il répond vient à part, à la fin.
-        if matches!(ask, Ask::Answer(_)) {
+        // Ce à quoi il répond vient à part, à la fin.
+        while matches!(recent.last(), Some(Entry { content: Content::Learner { .. }, .. })) {
             recent.pop();
         }
         Ok((prompts::recovery(ask, &self.store.notions_of(course)?, &news, &recent), told))

@@ -209,8 +209,9 @@ pub struct Turn {
 #[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase")]
 #[ts(export_to = "types.ts")]
 pub enum Live {
-    /// Toujours le premier : la discussion depuis `after`, ou ses derniers éléments, et la réponse en cours.
-    Opened { page: Page, turn: Option<Turn> },
+    /// Toujours le premier : la discussion, et la réponse en cours. `follows` : ces éléments suivent celui que la page a donné
+    /// dans `after` ; sinon, ils remplacent tout ce qu'elle montrait.
+    Opened { page: Page, follows: bool, turn: Option<Turn> },
     /// Un élément de plus. S'il vient du tuteur, c'est le message qu'il écrivait, fini.
     Entry { entry: Entry },
     /// Le tuteur se met à répondre, ou a fini (`null`).
@@ -219,7 +220,7 @@ pub enum Live {
     Text { text: String },
     /// Une notion apprise ou corrigée.
     Notion { notion: Notion },
-    /// Le dernier élément n'est plus là : une réponse échouée qu'on relance.
+    /// Cet élément n'est plus là : une réponse échouée, que la suite remplace.
     Dropped { entry: i64 },
 }
 

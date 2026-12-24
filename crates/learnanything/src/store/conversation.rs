@@ -69,11 +69,29 @@ impl Store {
         Ok(Page { entries, earlier })
     }
 
-    /// Tout ce qui suit l'élément `after`.
-    pub fn since(&self, course: &str, after: i64) -> Result<Vec<Entry>> {
+    /// Tout ce qui suit l'élément `after` ; `None` s'il n'est plus là.
+    pub fn since(&self, course: &str, after: i64) -> Result<Option<Vec<Entry>>> {
         let db = self.db();
-        let mut next = db.prepare_cached(&format!("SELECT {COLUMNS} WHERE e.course = ? AND e.id > ? ORDER BY e.id"))?;
-        next.query_map(params![course, after], entry)?.collect()
+        let mut next =
+            db.prepare_cached(&format!("SELECT {COLUMNS} WHERE e.course = ? AND e.id >= ? ORDER BY e.id"))?;
+        let mut entries = next.query_map(params![course, after], entry)?.collect::<Result<Vec<Entry>>>()?;
+        if entries.first().is_none_or(|first| first.id != after) {
+            return Ok(None);
+        }
+        entries.remove(0);
+        Ok(Some(entries))
+    }
+
+    /// Ce que la personne a écrit depuis la dernière parole du tuteur : ce à quoi il doit répondre. Après un échec, elle a pu
+    /// écrire de nouveau plutôt que réessayer.
+    pub fn unanswered(&self, course: &str) -> Result<Vec<String>> {
+        let db = self.db();
+        let mut said = db.prepare_cached(
+            "SELECT text FROM entries WHERE course = ?1 AND kind = 'learner' AND id > coalesce(
+                (SELECT max(id) FROM entries WHERE course = ?1 AND kind NOT IN ('learner', 'failure')), 0)
+             ORDER BY id",
+        )?;
+        said.query_map([course], |row| row.get(0))?.collect()
     }
 
     /// Les derniers messages du tuteur, le plus récent d'abord.

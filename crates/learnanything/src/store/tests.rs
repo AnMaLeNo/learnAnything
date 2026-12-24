@@ -96,8 +96,10 @@ fn la_discussion_se_lit_par_la_fin_puis_en_remontant() {
     let read = |page: crate::api::Page| (page.entries.iter().map(|e| e.id).collect::<Vec<_>>(), page.earlier);
     assert_eq!(read(scene.store.page("maths", None, 2).unwrap()), (ids[3..].to_vec(), true));
     assert_eq!(read(scene.store.page("maths", Some(ids[3]), 3).unwrap()), (ids[..3].to_vec(), false));
-    let after: Vec<i64> = scene.store.since("maths", ids[2]).unwrap().iter().map(|e| e.id).collect();
-    assert_eq!(after, ids[3..]);
+    let after = |id| Some(scene.store.since("maths", id).unwrap()?.iter().map(|e| e.id).collect::<Vec<_>>());
+    assert_eq!(after(ids[2]).as_deref(), Some(&ids[3..]));
+    assert_eq!(after(ids[4]).as_deref(), Some(&[][..]), "à jour");
+    assert_eq!(after(ids[4] + 1), None, "un élément qui n'existe pas, ou plus");
 }
 
 #[test]
@@ -114,8 +116,14 @@ fn le_dernier_element_dit_a_qui_c_est() {
     let failure = Content::Failure { text: "Raté.".into(), retry_at: None };
     let failed = scene.store.add_entry("maths", failure, 50).unwrap().id;
     assert_eq!(awaiting(), Awaiting::Retry);
+    assert_eq!(scene.store.unanswered("maths").unwrap(), ["5"]);
     assert_eq!(scene.store.drop_failure("maths").unwrap(), Some(failed));
     assert_eq!(scene.store.drop_failure("maths").unwrap(), None, "le message de la personne reste");
+
+    scene.store.say("maths", "allô ?", "cle-2", 60).unwrap();
+    assert_eq!(scene.store.unanswered("maths").unwrap(), ["5", "allô ?"], "il doit répondre aux deux");
+    scene.tutor("maths", "Juste.");
+    assert_eq!(scene.store.unanswered("maths").unwrap(), [""; 0]);
 }
 
 #[test]
