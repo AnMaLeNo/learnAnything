@@ -54,6 +54,18 @@ pub fn message(ask: &Ask, news: &[Elsewhere], note: Option<&str>) -> String {
     from_the_app(&told, ask)
 }
 
+/// La discussion sans les messages restés sans réponse. Le dernier vient à part. Un autre, que la personne a fait suivre d'un
+/// second, Claude l'a peut-être refusé : le redonner ferait refuser aussi cette session.
+fn answered(entries: &[Entry]) -> impl Iterator<Item = &Entry> {
+    let learner = |entry: &Entry| matches!(entry.content, Content::Learner { .. });
+    let next = entries.iter().skip(1).map(Some).chain([None]);
+    entries
+        .iter()
+        .zip(next)
+        .filter(move |(entry, next)| !learner(entry) || next.is_some_and(|n| !learner(n)))
+        .map(|(e, _)| e)
+}
+
 fn cut_off(read: &str) -> String {
     format!("Ta réponse a été coupée. Elle en a déjà lu ceci, écris la suite sans le redire :\n\n{read}")
 }
@@ -78,7 +90,7 @@ pub fn recovery(ask: &Ask, here: &[Notion], news: &[Elsewhere], recent: &[Entry]
     if !news.is_empty() {
         let _ = write!(told, "\n\nCe qu'elle a appris dans ses autres parcours :\n{}", elsewhere(news));
     }
-    let said: Vec<String> = recent.iter().filter_map(spoken).collect();
+    let said: Vec<String> = answered(recent).filter_map(spoken).collect();
     if !said.is_empty() {
         let _ = write!(told, "\n\nLa fin de votre discussion :\n\n{}", said.join("\n\n"));
     }
@@ -189,15 +201,19 @@ mod tests {
         let notion =
             Notion { id: 7, course: "c".into(), rank: 1, title: "Addition".into(), terms: vec![], learned_at: 0 };
         let entry = |content| Entry { id: 1, at: 0, content };
+        let learner = |text: &str| entry(Content::Learner { text: text.into(), key: None });
         let recent = [
+            learner("Un message refusé."),
+            learner("Un autre."),
             entry(Content::Tutor { text: "Combien font 2 + 3 ?".into() }),
-            entry(Content::Failure { text: "Le tuteur n'a pas pu répondre.".into(), retry_at: None }),
+            learner("5"),
         ];
         let text = recovery(&answer("5"), &[notion], &statistics(), &recent, Some("Une note."));
         for part in ["1. Addition", "« Statistiques »", "[Toi]\nCombien font 2 + 3 ?", "Une note."] {
             assert!(text.contains(part), "{part} manque dans :\n{text}");
         }
-        assert!(!text.contains("pas pu répondre"));
-        assert!(text.ends_with("</appli>\n\n5"));
+        assert!(text.contains("[Elle]\nUn autre."));
+        assert!(!text.contains("refusé"));
+        assert!(text.ends_with("</appli>\n\n5") && text.matches('5').count() == 1, "{text}");
     }
 }

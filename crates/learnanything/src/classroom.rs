@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use tokio::sync::{Notify, Semaphore, broadcast};
 
-use crate::api::{AccountUsage, Content, Entry, Instant, Live, Notion, Page, Trouble, Turn};
+use crate::api::{AccountUsage, Content, Instant, Live, Notion, Page, Trouble, Turn};
 use crate::config::Rest;
 use crate::speech::Speech;
 use crate::store::{self, Draft, Expense, Lesson, Refused, Store};
@@ -370,11 +370,7 @@ impl Classroom {
         if !fresh || *ask == Ask::Opening {
             return Ok((prompts::message(ask, &news, note), told));
         }
-        let mut recent = self.store.page(course, None, REMEMBERED)?.entries;
-        // Ce à quoi il répond vient à part, à la fin.
-        while matches!(recent.last(), Some(Entry { content: Content::Learner { .. }, .. })) {
-            recent.pop();
-        }
+        let recent = self.store.page(course, None, REMEMBERED)?.entries;
         let mut ask = ask.clone();
         // La session d'avant a été refusée, peut-être pour l'un de ces messages : seul le dernier est donné.
         if let Ask::Answer(said) = &mut ask
