@@ -61,11 +61,15 @@ notion en cours. Dans le texte du tuteur, c'est un bloc `> [!question]`.
 arrive… ».
 
 **Le défilement.** Quand on envoie, sa réponse monte en haut de l'écran et celle du tuteur s'écrit dessous, sans que rien ne
-bouge : on lit du début, à son rythme. À l'ouverture, on se retrouve au même endroit. Quand la place change (le clavier
-s'ouvre, la saisie grandit), ce qui touchait le bas de l'écran continue de le toucher. Un bouton ramène à la fin quand on en
-est loin. Les échanges anciens se chargent quand on remonte.
+bouge : on lit du début, à son rythme. D'une réponse très longue, il ne reste que la fin : l'explication garde la plus grande
+part de l'écran. À l'ouverture, on se retrouve au même endroit. Quand la place change (le clavier s'ouvre, la saisie grandit),
+ce qui touchait le bas de l'écran continue de le toucher. Un bouton ramène à la fin quand on en est loin. Les échanges anciens
+se chargent quand on remonte.
 
 **L'attente.** « Le tuteur réfléchit », puis son texte. S'il échoue : ce qui s'est passé, en une phrase, et « Réessayer ».
+
+**Sans réseau**, la page se rebranche d'elle-même ; au-delà de trois secondes, elle le dit sous le nom du parcours. Un message
+qui n'est pas parti reste à sa place, avec « Modifier » et « Réessayer », et part tout seul quand le réseau revient.
 
 **Les débuts de phrase**, au-dessus de la saisie, quand c'est à la personne de répondre : « Je connais déjà », « Je n'ai pas
 compris », « Un autre exemple ». Un appui les écrit dans la saisie, où on peut les compléter. Après un jour sans venir, le
@@ -74,21 +78,25 @@ premier devient « Rappelle-moi où on en était ». Ils disparaissent dès qu'o
 **La saisie** grandit avec le texte, jusqu'à 40 % de la hauteur. Ce qui n'est pas parti est gardé, parcours par parcours,
 même si la page se ferme.
 
+**La dictée** prend la place de la saisie : le temps, la voix telle que le micro l'entend, « Annuler », « Terminer » qui pose le
+texte dans la saisie, « Envoyer » qui l'envoie aussitôt. Dans la dernière minute, c'est le temps qui reste. Quitter la leçon
+arrête d'écouter, et ce qui a été dit arrive quand même dans le brouillon. Si la transcription échoue, la voix reste là, à
+réessayer ou à jeter.
+
 **Le premier parcours** commence par trois lignes qui disent comment ça marche : une notion à la fois, une question à la fin,
 répondre avec ses mots.
 
 ### Le chemin
 
 De haut en bas : l'objectif (deux lignes, qui se déplient) ; un trait en pointillé, parce qu'on ne sait pas ce qui reste ; « En
-ce moment », le titre de la notion en cours d'explication (le premier titre du dernier message du tuteur) ; les notions
-apprises, la plus récente en haut, numérotées, reliées par un trait plein ; le point de départ. Au-delà de douze notions, un champ
-pour chercher.
+ce moment », le titre de la notion en cours d'explication (le dernier que le tuteur a écrit) ; les notions apprises, la plus
+récente en haut, numérotées, reliées par un trait plein ; le point de départ. Au-delà de douze notions, un champ pour chercher.
 
 ### La fiche d'une notion
 
-Son titre, le jour où elle a été apprise, le parcours si ce n'est pas celui-ci, son explication avec ses dessins, la
-précédente et la suivante. Deux gestes, qui écrivent dans la saisie : « Réexplique-la-moi » et « Interroge-moi dessus ». Sur un
-ordinateur, elle prend la place du chemin, à côté de la leçon. Sur un téléphone, elle monte du bas.
+Son titre, le jour où elle a été apprise, le parcours si ce n'est pas celui-ci, son explication avec ses dessins, la précédente
+et la suivante. Deux gestes, qui écrivent dans la saisie : « Réexplique-la-moi » et « Interroge-moi dessus ». Sur un ordinateur,
+elle prend la place du chemin, à côté de la leçon. Sur un téléphone, elle monte du bas, et se tire vers le bas pour la fermer.
 
 ### Commencer un parcours
 
@@ -108,15 +116,25 @@ Quatre questions, dans l'ordre où elles viennent :
 Une carte par parcours, le dernier ouvert en tête : son nom, son objectif, combien de notions, la dernière apprise, depuis
 quand, et si le tuteur attend une réponse.
 
+### Mes notions
+
+Un journal : tout ce qu'on a appris, jour par jour, tous parcours confondus, avec un champ pour chercher.
+
 ### Mon compte
 
-L'adresse connectée ; où on en est de ses deux limites du mois, et quand elles repartent ; ce que l'appli garde ; se
-déconnecter ; pour le propriétaire, la gestion.
+L'adresse connectée ; où on en est de ses deux limites du mois, et quand elles repartent ; ce que l'appli garde, chez qui ça
+passe (Anthropic, Google) et qui peut le lire, la personne qui tient le site comprise ; se déconnecter ; pour le propriétaire,
+la gestion.
 
 ### La gestion
 
 Mois par mois : les personnes, ce qu'elles ont consommé, leurs limites (vides : celles de tout le monde) ; les limites de tout
 le monde ; ce qui n'a pas marché ; où en sont le compte Claude du tuteur et la dictée ; où inviter quelqu'un.
+
+### Quand le serveur change, ou n'écoute plus
+
+Une mise à jour recharge la page d'elle-même, quand rien n'est en train de s'y faire. Une connexion expirée, ou un navigateur
+que le serveur refuse, se dit une fois, par-dessus ce qui est affiché, sans l'effacer.
 
 ## Les codes visuels
 

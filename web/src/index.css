@@ -1,0 +1,483 @@
+@import "tailwindcss";
+@import "./fonts.css";
+
+/*
+ * Du papier chaud, des filets fins, et deux couleurs qui ont chacune un sens : le vert, ce qui est appris et le geste
+ * principal ; l'ocre, ce qui attend la personne. Le rouge ne dit que ce qui a échoué ou qui efface. Aucune ne porte seule une
+ * information : un mot ou un signe la dit aussi.
+ *
+ * Le thème suit le système. Il s'écrit en deux blocs plutôt qu'avec `light-dark()`, que Safari ne connaît que depuis 17.5.
+ */
+:root {
+  color-scheme: light dark;
+  /* Le fond : ce qui entoure la leçon. Le papier : ce qu'on lit. Le creux : ce que la personne a écrit, ce qu'on survole. */
+  --ground: #f5f2ea;
+  --paper: #fffdf9;
+  --sunk: #ece7db;
+  --ink: #1e2a25;
+  --soft: #5b6861;
+  --line: #e2dccd;
+  /* Le bord d'un champ, qu'il faut voir pour savoir où écrire. */
+  --edge: #b9b2a0;
+  --green: #2b6853;
+  --green-tint: #e2eee6;
+  --on-green: #ffffff;
+  --amber: #9c5210;
+  --amber-tint: #fcf1de;
+  --amber-line: #eed6ab;
+  --bad: #a5382a;
+  --bad-tint: #f9ebe6;
+  /* Les dessins du tuteur sont faits pour un fond clair, de nuit aussi. */
+  --canvas: #ffffff;
+  --shade: rgb(50 40 20 / 0.14);
+  --veil: rgb(30 26 16 / 0.38);
+
+  /* Sur un téléphone, l'interface est un cran plus grande ; et iOS ne zoome pas sur un champ écrit à 16 px. */
+  --size-title: 1.625rem;
+  --size-body: 1rem;
+  --size-small: 0.9063rem;
+
+  /* Ce qui se voit de la page, clavier déduit : `screen.ts` le mesure là où le navigateur ne le fait pas de lui-même. */
+  --height: 100dvh;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #111513;
+    --paper: #171c19;
+    --sunk: #232a26;
+    --ink: #e8e6dd;
+    --soft: #9da8a1;
+    --line: #2b332e;
+    --edge: #4c5750;
+    --green: #8ccdb3;
+    --green-tint: #1d3029;
+    --on-green: #0e1a15;
+    --amber: #ebb074;
+    --amber-tint: #2b2216;
+    --amber-line: #544020;
+    --bad: #ee9080;
+    --bad-tint: #2f1f1b;
+    --canvas: #efece2;
+    --shade: rgb(0 0 0 / 0.5);
+    --veil: rgb(0 0 0 / 0.55);
+  }
+}
+
+@media (width >= 62rem) {
+  :root {
+    --size-title: 1.875rem;
+    --size-body: 0.9375rem;
+    --size-small: 0.875rem;
+  }
+}
+
+@theme inline {
+  --color-*: initial;
+  --color-ground: var(--ground);
+  --color-paper: var(--paper);
+  --color-sunk: var(--sunk);
+  --color-ink: var(--ink);
+  --color-soft: var(--soft);
+  --color-line: var(--line);
+  --color-edge: var(--edge);
+  --color-green: var(--green);
+  --color-green-tint: var(--green-tint);
+  --color-on-green: var(--on-green);
+  --color-amber: var(--amber);
+  --color-amber-tint: var(--amber-tint);
+  --color-amber-line: var(--amber-line);
+  --color-bad: var(--bad);
+  --color-bad-tint: var(--bad-tint);
+
+  /* Deux voix : la police de livre pour ce que le tuteur écrit et pour les titres, celle du système pour le reste. */
+  --font-book: "Literata", Georgia, "Times New Roman", serif;
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --text-*: initial;
+  --text-title: var(--size-title);
+  --text-title--line-height: 1.18;
+  --text-title--letter-spacing: -0.018em;
+  --text-title--font-weight: 640;
+  --text-heading: 1.3125rem;
+  --text-heading--line-height: 1.25;
+  --text-heading--letter-spacing: -0.012em;
+  --text-heading--font-weight: 640;
+  --text-body: var(--size-body);
+  --text-body--line-height: 1.5;
+  --text-small: var(--size-small);
+  --text-small--line-height: 1.45;
+  --text-tiny: 0.8125rem;
+  --text-tiny--line-height: 1.4;
+
+  --font-weight-medium: 500;
+  --font-weight-strong: 600;
+
+  /* Une seule bascule : le chemin à côté de la leçon, ou par-dessus. */
+  --breakpoint-*: initial;
+  --breakpoint-wide: 62rem;
+
+  --shadow-*: initial;
+  --shadow-float: 0 1px 2px var(--shade), 0 12px 32px -10px var(--shade);
+
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --animate-spin: spin 1.4s linear infinite;
+  --animate-rise: rise 0.28s var(--ease-out);
+  --animate-appear: appear 0.18s ease-out;
+  /* Une attente courte ne se montre pas : elle ne ferait que clignoter. */
+  --animate-late: appear 0.25s 0.35s ease-out backwards;
+  --animate-wait: wait 1.4s ease-in-out infinite;
+  --animate-land: land 0.7s var(--ease-out);
+  --animate-arrive: arrive 0.6s var(--ease-out);
+
+  @keyframes spin {
+    to {
+      transform: rotate(1turn);
+    }
+  }
+  @keyframes rise {
+    from {
+      transform: translateY(100%);
+    }
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes wait {
+    50% {
+      opacity: 0.35;
+    }
+  }
+  @keyframes arrive {
+    40% {
+      transform: scale(1.09);
+    }
+  }
+  /* Une notion se pose sur le chemin : elle descend de celle qu'on apprenait, et les autres lui font place. */
+  @keyframes land {
+    from {
+      margin-block-end: -2.2rem;
+      opacity: 0;
+      transform: translateY(-1.25rem);
+      background: var(--green-tint);
+    }
+    60% {
+      background: var(--green-tint);
+    }
+  }
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    background: var(--ground);
+  }
+  body {
+    color: var(--ink);
+    font: 400 var(--size-body) / 1.5 var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button,
+  summary,
+  select {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: default;
+  }
+  /* Deux appuis rapprochés sont deux appuis, pas un zoom. */
+  a,
+  button,
+  label {
+    touch-action: manipulation;
+  }
+  :focus-visible {
+    outline: 2px solid var(--green);
+    outline-offset: 2px;
+  }
+  /* Le foyer qu'on déplace jusqu'à un titre ou une fenêtre sert à la lecture d'écran : il n'y a rien à y faire. */
+  [tabindex="-1"]:focus-visible {
+    outline: none;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--green) 24%, transparent);
+  }
+  ::placeholder {
+    color: var(--soft);
+    opacity: 1;
+  }
+  /* La croix qui vide une recherche, dans nos couleurs plutôt que dans celles du navigateur. */
+  ::-webkit-search-cancel-button {
+    appearance: none;
+    width: 0.8rem;
+    height: 0.8rem;
+    background:
+      linear-gradient(45deg, transparent 45%, var(--soft) 45% 55%, transparent 55%),
+      linear-gradient(-45deg, transparent 45%, var(--soft) 45% 55%, transparent 55%);
+    cursor: pointer;
+  }
+  html:has(dialog[open]) {
+    overflow: hidden;
+  }
+  dialog::backdrop {
+    background: var(--veil);
+  }
+}
+
+/* Le clavier est à l'écran : la barre d'un iPhone est dessous, il n'y a plus à s'en écarter. */
+@custom-variant keyboard (:root[data-keyboard] &);
+
+/* Une cible assez grande pour le doigt, sans grossir ce que voit la souris. */
+@utility tap {
+  @media (pointer: coarse) {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}
+
+/* Une marge qui tient compte de l'encoche et de la barre d'un téléphone. */
+@utility page-inset {
+  padding-inline: max(1rem, env(safe-area-inset-left)) max(1rem, env(safe-area-inset-right));
+  @variant wide {
+    padding-inline: 1.5rem;
+  }
+}
+
+/* Une petite barre de défilement, qui ne se remarque que quand on en a besoin. */
+@utility quiet-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+/*
+ * Ce que le tuteur écrit. Ces éléments viennent du Markdown, sans classe où accrocher les utilitaires. Les marges et les
+ * retraits suivent le sens de lecture : un texte arabe a ses puces à droite.
+ */
+@layer components {
+  .prose {
+    font-family: var(--font-book);
+    font-size: var(--prose, 1.09375rem);
+    /* Chiffres à chasse fixe : ceux de Literata se serrent, et voisinent ici avec des formules. */
+    font-variant-numeric: tabular-nums;
+    line-height: 1.62;
+    overflow-wrap: break-word;
+    text-align: start;
+
+    & > :first-child {
+      margin-block-start: 0;
+    }
+    & > :last-child {
+      margin-block-end: 0;
+    }
+
+    & h2,
+    & h3,
+    & h4 {
+      margin-block: 1.6rem 0.55rem;
+      font-size: 1.33em;
+      font-weight: 640;
+      line-height: 1.25;
+      letter-spacing: -0.012em;
+    }
+    & h3,
+    & h4 {
+      margin-block: 1.2rem 0.4rem;
+      font-size: 1.1em;
+    }
+    & p,
+    & ul,
+    & ol,
+    & blockquote,
+    & pre,
+    & .wide-table,
+    & .drawing {
+      margin-block: 0.7rem;
+    }
+    & ul,
+    & ol {
+      padding-inline-start: 1.4em;
+    }
+    & ul {
+      list-style: disc;
+    }
+    & ol {
+      list-style: decimal;
+    }
+    & li {
+      margin-block: 0.3rem;
+      padding-inline-start: 0.15em;
+      &::marker {
+        color: var(--soft);
+      }
+      & > :is(p, ul, ol) {
+        margin-block: 0.3rem;
+      }
+    }
+    & .contains-task-list {
+      list-style: none;
+      padding-inline-start: 0;
+    }
+    & strong {
+      font-weight: 680;
+    }
+    & hr {
+      margin-block: 1.4rem;
+      border-color: var(--line);
+      border-block-start-width: 1px;
+    }
+    & blockquote {
+      border-inline-start: 3px solid var(--line);
+      padding-inline-start: 1rem;
+    }
+    & a {
+      text-decoration: underline;
+      text-decoration-color: var(--green);
+      text-decoration-thickness: 1.5px;
+      text-underline-offset: 0.22em;
+      border-radius: 2px;
+      &:hover {
+        color: var(--green);
+      }
+    }
+    & code {
+      font-family: var(--font-mono);
+      font-size: 0.86em;
+      background: color-mix(in srgb, var(--sunk) 70%, transparent);
+      border-radius: 0.3em;
+      padding: 0.12em 0.32em;
+    }
+    & pre {
+      overflow-x: auto;
+      background: color-mix(in srgb, var(--sunk) 60%, transparent);
+      border-radius: 0.75rem;
+      padding: 0.8rem 1rem;
+      line-height: 1.5;
+      scrollbar-width: thin;
+      & code {
+        background: none;
+        padding: 0;
+      }
+    }
+
+    /* Un tableau ou une formule trop larges défilent pour eux-mêmes : la page, elle, ne bouge pas. */
+    & .wide-table {
+      overflow-x: auto;
+      scrollbar-width: thin;
+    }
+    & table {
+      border-collapse: collapse;
+      font-size: 0.95em;
+      line-height: 1.45;
+    }
+    & th,
+    & td {
+      border-block-end: 1px solid var(--line);
+      padding: 0.45rem 0.9rem;
+      text-align: start;
+      vertical-align: top;
+      &[align="center"] {
+        text-align: center;
+      }
+      &[align="right"] {
+        text-align: end;
+      }
+      &:first-child {
+        padding-inline-start: 0.1rem;
+      }
+    }
+    & th {
+      font-weight: 640;
+      border-block-end-color: var(--edge);
+    }
+    & .katex {
+      font-size: 1.13em;
+    }
+    & .katex-display {
+      margin-block: 0.9rem;
+      overflow: auto hidden;
+      scrollbar-width: thin;
+      padding-block: 0.15rem;
+    }
+    & .katex-error {
+      font-family: var(--font-mono);
+      font-size: 0.86em;
+    }
+    & .hold {
+      white-space: nowrap;
+      & .katex {
+        white-space: normal;
+      }
+    }
+
+    & .question {
+      margin-block-start: 1.1rem;
+      border: 1px solid var(--amber-line);
+      border-radius: 1rem;
+      background: var(--amber-tint);
+      padding: 0.8rem 1.1rem 0.95rem;
+      & > * {
+        margin-block: 0.5rem 0;
+      }
+      & > .question-title {
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
+        margin: 0;
+        color: var(--amber);
+        font: 600 0.9063rem / 1.4 var(--font-sans);
+      }
+      & > .question-title + * {
+        margin-block-start: 0.25rem;
+      }
+      & code,
+      & pre {
+        background: color-mix(in srgb, var(--amber-line) 45%, transparent);
+      }
+    }
+
+    & .drawing {
+      border: 1px solid var(--line);
+      border-radius: 1rem;
+      background: var(--canvas);
+      padding: 0.9rem;
+      & > * {
+        width: 100%;
+        max-width: 26rem;
+        height: auto;
+        margin: 0 auto;
+      }
+    }
+    & .drawing-coming {
+      display: grid;
+      place-items: center;
+      color: #5b6861;
+      font: 400 0.9063rem / 1.45 var(--font-sans);
+      animation: var(--animate-wait);
+    }
+    & .drawing-lost {
+      border: 1px dashed var(--edge);
+      border-radius: 1rem;
+      padding: 1.1rem;
+      color: var(--soft);
+      font: 400 0.9063rem / 1.45 var(--font-sans);
+      text-align: center;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after,
+  ::backdrop {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
