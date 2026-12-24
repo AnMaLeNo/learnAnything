@@ -45,6 +45,8 @@ pub async fn live(
                 None => {
                     let mut closed = app.closed.clone();
                     tokio::select! {
+                        // Dans cet ordre : à l'arrêt, ce qui attend encore part avant que le flux se ferme.
+                        biased;
                         // Une page trop en retard, un parcours supprimé : la fin du flux la fait se rebrancher.
                         news = next.recv() => news.ok()?,
                         _ = closed.wait_for(|closed| *closed) => return None,
