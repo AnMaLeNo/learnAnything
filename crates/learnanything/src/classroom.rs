@@ -1,0 +1,569 @@
+//! La salle de classe : les réponses en cours, et ce que voient les pages qui ont un parcours ouvert.
+//!
+//! Un parcours a une *pièce* tant qu'il s'y passe quelque chose, ou qu'une page le regarde. Tout ce qui s'ajoute à la
+//! discussion passe par elle, sous un seul verrou : une page qui arrive reçoit un état, puis exactement ce qui le suit.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use tokio::sync::{Notify, Semaphore, broadcast};
+use tokio::task::AbortHandle;
+
+use crate::api::{AccountUsage, Content, Instant, Live, Notion, Page, Trouble, Turn};
+use crate::config::Rest;
+use crate::store::{self, Expense, Lesson, Refused, Store};
+use crate::tutor::prompts::{self, Ask};
+use crate::tutor::{Cause, End, Event, Failure, Launch, Outcome, Session, Tutor};
+use crate::{clock, id};
+
+/// Ce qu'une page reçoit d'abord d'une discussion ; le reste vient en remontant.
+const FIRST_PAGE: u32 = 60;
+/// Ce qu'on rappelle de la discussion à une session neuve.
+const REMEMBERED: u32 = 14;
+/// Les tours en même temps, sur toute la machine : chacun lance un Claude Code de quelques centaines de mégaoctets.
+const SEATS: usize = 6;
+/// Au-delà, Claude n'a plus la session en cache : la résumer ne rapporte plus rien.
+const CACHED: Duration = Duration::from_secs(55 * 60);
+/// Une page qui a autant de retard sur le flux se rebranche et repart d'un état.
+const BACKLOG: usize = 1024;
+
+pub struct Classroom {
+    store: Arc<Store>,
+    tutor: Tutor,
+    rest: Rest,
+    rooms: Mutex<Rooms>,
+    /// Jeton d'un tour → son parcours.
+    passes: Mutex<HashMap<String, String>>,
+    seats: Semaphore,
+    account: Mutex<Option<AccountUsage>>,
+    /// Un tour vient de finir.
+    quieter: Notify,
+}
+
+#[derive(Default)]
+struct Rooms {
+    open: HashMap<String, Room>,
+    /// Le programme s'arrête : plus aucun tour ne commence.
+    closing: bool,
+}
+
+struct Room {
+    turn: Option<Turn>,
+    /// De quoi arrêter le tour en cours.
+    lesson: Option<AbortHandle>,
+    /// Les notions que le tuteur vient d'enregistrer, dans l'ordre : elles se montrent quand il lit que c'est fait, donc
+    /// après ce qu'il a écrit avant.
+    learned: VecDeque<(Notion, Kept)>,
+    pages: broadcast::Sender<Live>,
+    /// Qui se sert de la session du tuteur : un tour, ou un résumé.
+    session: Arc<tokio::sync::Mutex<()>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kept {
+    New,
+    Corrected,
+}
+
+/// Pourquoi un tour ne commence pas.
+#[derive(Debug, PartialEq)]
+pub enum Denied {
+    /// Le tuteur répond déjà.
+    Busy,
+    /// Il n'y a pas de réponse à relancer.
+    Nothing,
+    /// Le programme s'arrête.
+    Closing,
+    Store(store::Error),
+}
+
+impl From<store::Error> for Denied {
+    fn from(error: store::Error) -> Self {
+        Self::Store(error)
+    }
+}
+
+/// Une page branchée sur un parcours.
+pub struct Seat {
+    pub opened: Live,
+    pub next: broadcast::Receiver<Live>,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self {
+            turn: None,
+            lesson: None,
+            learned: VecDeque::new(),
+            pages: broadcast::channel(BACKLOG).0,
+            session: Arc::default(),
+        }
+    }
+}
+
+impl Room {
+    fn tell(&self, news: Live) {
+        // Sans page ouverte, personne n'écoute, et c'est normal.
+        let _ = self.pages.send(news);
+    }
+
+    fn deserted(&self) -> bool {
+        self.turn.is_none() && self.pages.receiver_count() == 0 && Arc::strong_count(&self.session) == 1
+    }
+}
+
+impl Rooms {
+    fn enter(&mut self, course: &str) -> &mut Room {
+        self.open.retain(|_, room| !room.deserted());
+        self.open.entry(course.to_string()).or_default()
+    }
+}
+
+impl Classroom {
+    pub fn new(store: Arc<Store>, tutor: Tutor, rest: Rest) -> Arc<Self> {
+        Arc::new(Self {
+            store,
+            tutor,
+            rest,
+            rooms: Mutex::default(),
+            passes: Mutex::default(),
+            seats: Semaphore::new(SEATS),
+            account: Mutex::default(),
+            quieter: Notify::new(),
+        })
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    /// Où en est le compte Claude, d'après son dernier tour.
+    pub fn account(&self) -> Option<AccountUsage> {
+        locked(&self.account).clone()
+    }
+
+    fn rooms(&self) -> MutexGuard<'_, Rooms> {
+        locked(&self.rooms)
+    }
+
+    // Les pages.
+
+    /// Branche une page : l'état de la discussion depuis l'élément `after` (ou ses derniers éléments), puis ce qui arrive.
+    pub fn watch(&self, course: &str, after: Option<i64>) -> store::Result<Seat> {
+        let mut rooms = self.rooms();
+        let page = match after {
+            Some(after) => Page { entries: self.store.since(course, after)?, earlier: true },
+            None => self.store.page(course, None, FIRST_PAGE)?,
+        };
+        let room = rooms.enter(course);
+        Ok(Seat { opened: Live::Opened { page, turn: room.turn.clone() }, next: room.pages.subscribe() })
+    }
+
+    pub fn is_answering(&self, course: &str) -> bool {
+        self.rooms().open.get(course).is_some_and(|room| room.turn.is_some())
+    }
+
+    // Les tours.
+
+    /// Le tuteur ouvre un parcours qui vient d'être créé.
+    pub fn open(self: &Arc<Self>, course: &str) -> Result<(), Denied> {
+        let mut rooms = self.rooms();
+        self.begin(&mut rooms, course, Ask::Opening)
+    }
+
+    /// Donne un message au tuteur. Le même, reçu deux fois sous la même clé, n'est donné qu'une.
+    pub fn say(self: &Arc<Self>, course: &str, text: &str, key: &str) -> Result<(), Denied> {
+        let mut rooms = self.rooms();
+        if self.store.has_said(course, key)? {
+            return Ok(());
+        }
+        rooms.available(course)?;
+        let entry = self.store.say(course, text, key, clock::now())?;
+        rooms.enter(course).tell(Live::Entry { entry });
+        self.begin(&mut rooms, course, Ask::Answer(text.into()))
+    }
+
+    /// Relance une réponse qui a échoué, ou qu'un arrêt brutal a emportée.
+    pub fn retry(self: &Arc<Self>, course: &str) -> Result<(), Denied> {
+        let mut rooms = self.rooms();
+        rooms.available(course)?;
+        let failed = self.store.drop_failure(course)?;
+        let ask = match self.store.page(course, None, 1)?.entries.pop().map(|last| last.content) {
+            None => Ask::Opening,
+            Some(Content::Learner { text, .. }) => Ask::Answer(text),
+            Some(_) if failed.is_some() => Ask::Resume,
+            Some(_) => return Err(Denied::Nothing),
+        };
+        if let Some(entry) = failed {
+            rooms.enter(course).tell(Live::Dropped { entry });
+        }
+        self.begin(&mut rooms, course, ask)
+    }
+
+    /// Le tour vit dans sa propre tâche : il va au bout même si toutes les pages se ferment.
+    fn begin(self: &Arc<Self>, rooms: &mut Rooms, course: &str, ask: Ask) -> Result<(), Denied> {
+        rooms.available(course)?;
+        let room = rooms.enter(course);
+        let turn = Turn { since: clock::now(), text: String::new() };
+        room.turn = Some(turn.clone());
+        room.tell(Live::Turn { turn: Some(turn) });
+        let lesson = tokio::spawn({
+            let (classroom, course) = (self.clone(), course.to_string());
+            async move { classroom.teach(&course, &ask).await }
+        });
+        room.lesson = Some(lesson.abort_handle());
+        let (classroom, course) = (self.clone(), course.to_string());
+        tokio::spawn(async move {
+            // Une panique dans un tour ne doit pas laisser le parcours « en train de répondre » pour toujours.
+            let outcome = lesson.await.unwrap_or_else(|e| match e.is_cancelled() {
+                true => Ok(()),
+                false => Err(Failure::broken(format!("le programme a paniqué : {e}"))),
+            });
+            classroom.finish(&course, outcome);
+        });
+        Ok(())
+    }
+
+    async fn teach(&self, course: &str, ask: &Ask) -> Result<(), Failure> {
+        // Un résumé en cours d'abord : on ne reprend pas une session que Claude Code est en train de réécrire.
+        let session = self.session(course);
+        let _session = session.lock().await;
+        let _seat = self.seats.acquire().await.map_err(|e| Failure::broken(e.to_string()))?;
+        let Some(lesson) = self.store.lesson(course).map_err(broken)? else { return Ok(()) };
+        let system = prompts::system(&lesson);
+        let pass = Pass::issue(&self.passes, course);
+
+        let mut known = lesson.session.clone();
+        loop {
+            let (text, told) = self.compose(&lesson, ask, known.is_none()).map_err(broken)?;
+            let name = known.clone().unwrap_or_else(id::uuid);
+            let session = if known.is_some() { Session::Resume(&name) } else { Session::New(&name) };
+            let launch = Launch { system: &system, session, pass: &pass.secret };
+            let mut spoke = false;
+            let Outcome { end, dollars, context } = self
+                .tutor
+                .answer(&launch, &text, |event| {
+                    spoke |= matches!(event, Event::Message(_));
+                    self.hear(course, event);
+                })
+                .await;
+            self.settle(&lesson, Expense::Lesson(dollars), context);
+            if spoke || end == End::Finished {
+                self.store.follow_session(course, &name, told).map_err(broken)?;
+            }
+            match end {
+                End::Finished if spoke => return Ok(()),
+                End::Finished => return Err(Failure::broken("le tuteur a fini son tour sans rien écrire")),
+                End::Failed(failure) => return Err(failure),
+                End::SessionLost if known.is_some() => {
+                    tracing::warn!("la session du parcours {course} n'existe plus : une autre prend la suite");
+                    known = None;
+                }
+                End::SessionLost => return Err(Failure::broken("une session neuve ne s'ouvre pas")),
+            }
+        }
+    }
+
+    /// Le message tel que le tuteur le reçoit, et la dernière notion d'ailleurs qu'il connaîtra ensuite.
+    fn compose(&self, lesson: &Lesson, ask: &Ask, fresh: bool) -> store::Result<(String, i64)> {
+        let course = &lesson.course;
+        let (news, told) = self.store.learned_elsewhere(course, if fresh { 0 } else { lesson.told })?;
+        if !fresh || *ask == Ask::Opening {
+            return Ok((prompts::message(ask, &news), told));
+        }
+        let mut recent = self.store.page(course, None, REMEMBERED)?.entries;
+        // Le message auquel il répond vient à part, à la fin.
+        if matches!(ask, Ask::Answer(_)) {
+            recent.pop();
+        }
+        Ok((prompts::recovery(ask, &self.store.notions_of(course)?, &news, &recent), told))
+    }
+
+    fn hear(&self, course: &str, event: Event) {
+        let mut rooms = self.rooms();
+        let Some(room) = rooms.open.get_mut(course) else { return };
+        match event {
+            Event::Text(text) => {
+                if let Some(turn) = &mut room.turn {
+                    turn.text.push_str(&text);
+                }
+                room.tell(Live::Text { text });
+            }
+            Event::Message(text) => {
+                if let Some(turn) = &mut room.turn {
+                    turn.text.clear();
+                }
+                self.add(room, course, Content::Tutor { text });
+            }
+            Event::Done => self.show(room, course),
+            Event::Account(usage) => *locked(&self.account) = Some(usage),
+        }
+    }
+
+    /// Montre la plus ancienne des notions enregistrées qui ne l'est pas encore.
+    fn show(&self, room: &mut Room, course: &str) {
+        let Some((notion, kept)) = room.learned.pop_front() else { return };
+        let (id, title) = (notion.id, notion.title.clone());
+        room.tell(Live::Notion { notion });
+        self.add(
+            room,
+            course,
+            match kept {
+                Kept::New => Content::Learned { notion: id, title },
+                Kept::Corrected => Content::Corrected { notion: id, title },
+            },
+        );
+    }
+
+    fn add(&self, room: &Room, course: &str, content: Content) {
+        match self.store.add_entry(course, content, clock::now()) {
+            Ok(entry) => room.tell(Live::Entry { entry }),
+            // Le parcours vient d'être supprimé, ou le disque refuse : le tour continue, sans trace.
+            Err(e) => tracing::error!("parcours {course} : un élément de la discussion est perdu : {e}"),
+        }
+    }
+
+    fn finish(&self, course: &str, outcome: Result<(), Failure>) {
+        let mut rooms = self.rooms();
+        if let Some(room) = rooms.open.get_mut(course) {
+            while !room.learned.is_empty() {
+                self.show(room, course);
+            }
+            if let Err(failure) = outcome {
+                let now = clock::now();
+                self.report(course, &failure.detail, now);
+                let (text, retry_at) = said(&failure, now);
+                self.add(room, course, Content::Failure { text, retry_at });
+            }
+            room.lesson = None;
+            room.turn = None;
+            room.tell(Live::Turn { turn: None });
+        }
+        drop(rooms);
+        self.quieter.notify_waiters();
+    }
+
+    /// Dit au propriétaire ce qui n'a pas marché.
+    fn report(&self, course: &str, detail: &str, now: Instant) {
+        tracing::warn!("parcours {course} : {detail}");
+        let noted = self.store.lesson(course).and_then(|lesson| match lesson {
+            Some(lesson) => self.store.note_incident(lesson.person, Trouble::Tutor, detail, now),
+            None => Ok(()),
+        });
+        if let Err(e) = noted {
+            tracing::error!("un incident n'a pas pu être noté : {e}");
+        }
+    }
+
+    fn settle(&self, lesson: &Lesson, expense: Expense, context: Option<u64>) {
+        let now = clock::now();
+        let spent = match expense {
+            Expense::Lesson(0.0) | Expense::Summary(0.0) => Ok(()),
+            _ => self.store.spend(lesson.person, expense, &clock::month(now), now),
+        };
+        let sized = context.map_or(Ok(()), |tokens| self.store.set_context(&lesson.course, tokens));
+        if let Err(e) = spent.and(sized) {
+            tracing::error!("parcours {} : les comptes du tour sont perdus : {e}", lesson.course);
+        }
+    }
+
+    // Les outils du tuteur.
+
+    /// Le parcours qu'ouvre un jeton, tant que son tour dure.
+    pub fn taught_with(&self, pass: &str) -> Option<String> {
+        locked(&self.passes).get(pass).cloned()
+    }
+
+    pub fn learn(&self, course: &str, title: &str, explanation: &str) -> store::Result<Result<Notion, Refused>> {
+        let learned = self.store.learn(course, title, explanation, clock::now())?;
+        self.remember(course, &learned, Kept::New);
+        Ok(learned)
+    }
+
+    pub fn correct(
+        &self,
+        course: &str,
+        rank: u32,
+        title: Option<&str>,
+        explanation: &str,
+    ) -> store::Result<Result<Notion, Refused>> {
+        let corrected = self.store.correct(course, rank, title, explanation, clock::now())?;
+        self.remember(course, &corrected, Kept::Corrected);
+        Ok(corrected)
+    }
+
+    fn remember(&self, course: &str, notion: &Result<Notion, Refused>, kept: Kept) {
+        if let (Ok(notion), Some(room)) = (notion, self.rooms().open.get_mut(course)) {
+            room.learned.push_back((notion.clone(), kept));
+        }
+    }
+
+    // Le repos.
+
+    fn session(&self, course: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.rooms().enter(course).session.clone()
+    }
+
+    /// Fait résumer les grosses sessions laissées au repos, tant que Claude les a en cache. Ne finit jamais.
+    pub async fn rest(self: Arc<Self>) {
+        let every = (self.rest.after / 10).clamp(Duration::from_millis(20), Duration::from_secs(60));
+        loop {
+            tokio::time::sleep(every).await;
+            let now = clock::now();
+            let ago = |time: Duration| now - i64::try_from(time.as_millis()).unwrap_or(i64::MAX);
+            match self.store.at_rest(ago(CACHED), ago(self.rest.after), self.rest.above) {
+                Ok(courses) => {
+                    for course in courses {
+                        self.summarize(&course).await;
+                    }
+                }
+                Err(e) => tracing::error!("les parcours au repos ne se lisent pas : {e}"),
+            }
+        }
+    }
+
+    async fn summarize(&self, course: &str) {
+        let session = self.session(course);
+        // Un tour a repris entre-temps : il n'est plus au repos.
+        let Ok(_session) = session.try_lock() else { return };
+        // Noté d'abord : un résumé qui échoue ne se retente pas toutes les minutes.
+        if self.rooms().closing || self.store.set_rested(course, clock::now()).is_err() {
+            return;
+        }
+        let Ok(Some(lesson)) = self.store.lesson(course) else { return };
+        let Some(name) = &lesson.session else { return };
+        let (system, pass) = (prompts::system(&lesson), Pass::issue(&self.passes, course));
+        let launch = Launch { system: &system, session: Session::Resume(name), pass: &pass.secret };
+        let Outcome { end, dollars, context } = self.tutor.summarize(&launch).await;
+        self.settle(&lesson, Expense::Summary(dollars), context);
+        match end {
+            End::Finished => tracing::info!("parcours {course} : session résumée, {context:?} jetons"),
+            // Le prochain message ouvrira une session neuve : rien n'est cassé.
+            End::SessionLost => {}
+            End::Failed(failure) => self.report(course, &format!("résumé : {}", failure.detail), clock::now()),
+        }
+    }
+
+    // La fin.
+
+    /// Ferme un parcours qu'on supprime : son tour s'arrête, ses pages se débranchent.
+    pub fn close(&self, course: &str) {
+        if let Some(lesson) = self.rooms().open.remove(course).and_then(|room| room.lesson) {
+            lesson.abort();
+        }
+    }
+
+    /// Efface la session d'un parcours supprimé.
+    pub fn forget(&self, session: &str) {
+        self.tutor.forget(session);
+    }
+
+    /// N'accepte plus de tour, et attend la fin de ceux qui courent.
+    pub async fn wind_down(&self) {
+        self.rooms().closing = true;
+        loop {
+            let quieter = self.quieter.notified();
+            tokio::pin!(quieter);
+            quieter.as_mut().enable();
+            if self.rooms().open.values().all(|room| room.turn.is_none()) {
+                return;
+            }
+            quieter.await;
+        }
+    }
+}
+
+impl Rooms {
+    /// Un tour peut commencer dans ce parcours.
+    fn available(&self, course: &str) -> Result<(), Denied> {
+        if self.closing {
+            return Err(Denied::Closing);
+        }
+        if self.open.get(course).is_some_and(|room| room.turn.is_some()) {
+            return Err(Denied::Busy);
+        }
+        Ok(())
+    }
+}
+
+/// Le jeton d'un tour : il ne vaut plus rien dès que le tour finit, quelle que soit la façon.
+struct Pass<'a> {
+    passes: &'a Mutex<HashMap<String, String>>,
+    secret: String,
+}
+
+impl<'a> Pass<'a> {
+    fn issue(passes: &'a Mutex<HashMap<String, String>>, course: &str) -> Self {
+        let secret = id::secret();
+        locked(passes).insert(secret.clone(), course.to_string());
+        Self { passes, secret }
+    }
+}
+
+impl Drop for Pass<'_> {
+    fn drop(&mut self) {
+        locked(self.passes).remove(&self.secret);
+    }
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn broken(error: store::Error) -> Failure {
+    Failure::broken(format!("la base : {error}"))
+}
+
+/// Ce qu'on dit à la personne d'un échec, et quand réessayer si on le sait.
+fn said(failure: &Failure, now: Instant) -> (String, Option<Instant>) {
+    match failure.cause {
+        Cause::AccountLimit(Some(until)) if until > now => {
+            let text = format!(
+                "Le tuteur a beaucoup travaillé : le compte Claude qui le fait parler a atteint sa limite. Il revient {}.",
+                clock::soon(until, now)
+            );
+            (text, Some(until))
+        }
+        Cause::AccountLimit(_) => {
+            ("Le compte Claude qui fait parler le tuteur a atteint sa limite. Réessaie dans un moment.".into(), None)
+        }
+        Cause::SignedOut => {
+            let text = "Le tuteur n'arrive plus à se connecter à Claude. Préviens la personne qui t'a donné accès au site : \
+                        c'est à elle d'y remédier.";
+            (text.into(), None)
+        }
+        Cause::Broken => ("Le tuteur n'a pas réussi à répondre.".into(), None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn un_echec_se_dit_sans_jargon() {
+        let failure = |cause| Failure { cause, detail: "HTTP 429 rate_limit_error".into() };
+        let now = clock::now();
+        for cause in
+            [Cause::AccountLimit(Some(now + 3_600_000)), Cause::AccountLimit(None), Cause::SignedOut, Cause::Broken]
+        {
+            let (text, _) = said(&failure(cause), now);
+            assert!(!text.contains("429") && !text.contains("jeton"), "{text}");
+        }
+        let (text, retry_at) = said(&failure(Cause::AccountLimit(Some(now + 3_600_000))), now);
+        assert!(text.contains("Il revient "), "{text}");
+        assert_eq!(retry_at, Some(now + 3_600_000));
+        // Une heure déjà passée ne se promet pas.
+        assert_eq!(said(&failure(Cause::AccountLimit(Some(now - 1))), now).1, None);
+    }
+
+    #[test]
+    fn un_jeton_ne_survit_pas_a_son_tour() {
+        let passes = Mutex::default();
+        let pass = Pass::issue(&passes, "c");
+        assert_eq!(locked(&passes).get(&pass.secret).map(String::as_str), Some("c"));
+        drop(pass);
+        assert!(locked(&passes).is_empty());
+    }
+}

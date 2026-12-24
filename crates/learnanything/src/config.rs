@@ -1,5 +1,6 @@
 //! Les réglages du programme, lus dans l'environnement.
 
+use std::fmt;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -44,11 +45,24 @@ pub struct Config {
 }
 
 /// Comment lancer le tuteur.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Claude {
     pub program: PathBuf,
     pub model: String,
     pub effort: Option<String>,
+    /// Où Claude Code garde ses sessions ; `None` : `~/.claude`, avec la connexion de la machine.
+    pub home: Option<PathBuf>,
+    /// Le compte du tuteur.
+    pub token: Option<String>,
+}
+
+impl fmt::Debug for Claude {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { program, model, effort, home, token: _ } = self;
+        let mut shown = f.debug_struct("Claude");
+        shown.field("program", program).field("model", model).field("effort", effort).field("home", home);
+        shown.finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -65,8 +79,8 @@ pub struct Gemini {
     pub model: String,
 }
 
-impl std::fmt::Debug for Gemini {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Gemini {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Gemini").field("url", &self.url).field("model", &self.model).finish_non_exhaustive()
     }
 }
@@ -111,6 +125,8 @@ impl Config {
                 program: var("APPRENDRE_CLAUDE").unwrap_or_else(|| "claude".into()).into(),
                 model: var("APPRENDRE_MODELE").unwrap_or_else(|| "opus".into()),
                 effort: var("APPRENDRE_EFFORT"),
+                home: var("CLAUDE_CONFIG_DIR").map(Into::into),
+                token: var("CLAUDE_CODE_OAUTH_TOKEN"),
             },
             portier,
             gemini: var("APPRENDRE_GEMINI_CLE").map(|key| Gemini {
