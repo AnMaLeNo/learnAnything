@@ -38,7 +38,9 @@ fn une_adresse_garde_son_numero_d_une_visite_a_l_autre() {
     let Scene { store, alice, .. } = scene();
     let hour = 60 * 60 * 1000;
     let back = store.arrive("alice@exemple.com", false, hour).unwrap();
-    assert_eq!((back.id, back.arrived_at, back.seen_at), (alice.id, 1, hour));
+    assert_eq!(back.id, alice.id);
+    let row = store.consumption("2026-12").unwrap().into_iter().find(|row| row.id == alice.id).unwrap();
+    assert_eq!((row.arrived_at, row.seen_at), (1, hour));
     // Portier dit qui est propriétaire : cela peut changer.
     assert!(store.arrive("alice@exemple.com", true, hour).unwrap().owner);
 }
@@ -77,7 +79,7 @@ fn une_notion_ne_s_apprend_pas_deux_fois_mais_se_corrige() {
     scene.learn("maths", "Dérivée");
     let pente = scene.learn("maths", "Pente");
     assert_eq!((pente.rank, scene.learn("chimie", "Dérivée").rank), (2, 1), "ailleurs, c'est une autre");
-    let again = store.learn("maths", " derivee", "Autre.", 40).unwrap();
+    let again = store.learn("maths", " dérivée", "Autre.", 40).unwrap();
     assert!(matches!(again, Err(Refused::Known(known)) if known.title == "Dérivée"));
 
     let corrected = store.correct("maths", 2, Some("La pente"), "Mieux dit.", 50).unwrap().unwrap();
@@ -134,14 +136,18 @@ fn supprimer_un_parcours_efface_tout_sauf_ce_qu_il_a_coute() {
     store.add_entry("maths", Content::Learned { notion: notion.id, title: notion.title }, 30).unwrap();
     store.open_session("maths", "session-1").unwrap();
     store.spend(scene.alice.id, Expense::Lesson(0.5), "2026-12", 30).unwrap();
-    let voice = DictationRecord { course: "maths".into(), recording: Some("a.webm".into()), ..Default::default() };
-    store.keep_dictation(&voice).unwrap();
+    let voice = Voice { course: "maths".into(), recording: "a.webm".into(), ..Voice::default() };
+    let dictation = store.begin_dictation(&voice).unwrap();
+    assert!(store.end_dictation(dictation, &Transcribed::default()).unwrap());
 
     let removed = store.remove_course(scene.alice.id, "maths").unwrap().unwrap();
     assert_eq!(removed, Removed { session: Some("session-1".into()), recordings: vec!["a.webm".into()] });
     assert_eq!(store.notions(scene.alice.id).unwrap(), []);
     assert_eq!(store.dictations_since(0).unwrap(), (0, 0));
     assert_eq!(store.spent(scene.alice.id, "2026-12").unwrap().dollars, 0.5);
+    // Ce qui arrive encore pour lui ne le fait pas revenir.
+    assert!(!store.end_dictation(dictation, &Transcribed::default()).unwrap());
+    assert!(!store.open_session("maths", "session-2").unwrap());
 }
 
 #[test]

@@ -59,16 +59,20 @@ mégaoctets par élève pour gagner cette seconde.
 **Il n'hérite de rien.** Ses règles remplacent le prompt de Claude Code ; aucun réglage, aucun `CLAUDE.md`, aucune compétence,
 aucun outil intégré ; un environnement vidé ; des interrupteurs qui coupent ce que Claude Code glisserait de lui-même dans la
 conversation (la date, le système, le dossier). Au début de chaque tour, l'évènement `init` dit de quels outils il dispose :
-s'il n'a pas exactement les nôtres, le tour est arrêté. Reste une chose qu'on ne sait pas couper : lancé avec la connexion de la
+s'il n'a pas exactement les nôtres, ou s'il parle avant de l'avoir dit, le tour est arrêté.
+
+**Le message d'une personne n'est qu'un message.** Claude Code donne un sens à deux écritures. `@/un/fichier` joint le contenu du
+fichier : c'était, dans la première version, un moyen pour un invité de lire les discussions des autres ; deux interrupteurs le
+coupent. Une barre oblique au début est une commande, qui n'atteint pas le modèle : une espace la précède. Reste une chose qu'on ne sait pas couper : lancé avec la connexion de la
 machine (et non un jeton), Claude Code lui donne l'adresse du compte connecté. Ce n'est le cas qu'en local, où la seule élève
 est la propriétaire du compte.
 
 **Son message est la leçon.** Il a toujours la même forme (`tuteur/REGLES.md`, « La forme ») : son retour sur la réponse, la
 notion apprise, le titre de la suivante, son explication, sa question. L'appli y lit ce dont elle a besoin :
 
-- `> [!appris] Division`, seul sur sa ligne, enregistre la notion. Le programme retient cette ligne au passage, coupe le message
-  à cet endroit et y montre la notion ;
-- sa fiche est ce que le tuteur a écrit sous le titre `## Division`, jusqu'à la question, dans tous ses messages récents ;
+- `> [!appris] Division`, seul sur sa ligne, enregistre la notion, dès que la ligne est écrite. La page montre à cette place une
+  pastille qui ouvre la fiche ;
+- cette fiche est ce que le tuteur a écrit sous le titre `## Division`, jusqu'à la question, dans tous ses messages récents ;
 - `> [!question]` devient l'encadré « À toi », et le dernier titre, « En ce moment ».
 
 Avant, il enregistrait par un outil, en réécrivant l'explication. Mesuré avec le vrai Claude Code : le premier mot arrivait au
@@ -108,12 +112,19 @@ Ce qu'on sait de Claude Code se rejoue contre le vrai, à chaque changement de v
 
 1. Le message entre dans la base, avec la clé que la page lui a donnée : envoyé deux fois, il n'est gardé qu'une.
 2. Le tour part dans sa propre tâche. La page peut se fermer, il va au bout.
-3. Ce que le tuteur écrit part aussitôt vers les pages ouvertes ; chaque message fini devient un élément de la discussion.
+3. Ce que le tuteur écrit part aussitôt vers les pages ouvertes, mais ce n'est qu'un aperçu : son message entre dans la base une
+   fois fini, d'un bloc, d'après le texte entier que Claude Code redonne alors. Si une liaison coupée lui fait recommencer sa
+   demande, l'aperçu s'efface et repart.
 4. S'il échoue, la discussion le dit avec les mots de la personne, l'incident garde la cause pour le propriétaire, et
-   « Réessayer » relance le tour sans rien retaper.
+   « Réessayer » relance le tour sans rien retaper. Écrire autre chose le relance aussi : il répond à tout ce qui attend. Si
+   Claude refuse ce que contient sa session, elle est abandonnée, et la suite part d'une neuve.
 
 Il n'y a qu'un tour à la fois par parcours. À l'arrêt du programme, on n'en commence plus et on attend la fin de ceux qui
-courent : mettre à jour ne coupe la parole à personne.
+courent : mettre à jour ne coupe la parole à personne. Un arrêt brutal, lui, laisse sa marque (`courses.answering`) : au
+démarrage suivant, la réponse emportée devient un échec qu'on peut relancer.
+
+Un parcours supprimé pendant que le tuteur y répond disparaît tout de suite. La réponse finit sans personne, pour que ce
+qu'elle coûte soit compté, puis la session s'efface.
 
 ## Le flux d'un parcours
 
@@ -132,7 +143,8 @@ Derrière le tunnel Cloudflare, une réponse 502 ou 504 est remplacée par une p
 La voix part du navigateur (32 kbit/s, assez pour de la parole : dix minutes font 2,4 Mo) et passe par Gemini avec la langue du
 parcours et les titres de ses notions. Le texte se pose dans la zone de saisie, où on le relit.
 
-- **Une voix ne se perd pas.** Si la transcription échoue, la page garde l'enregistrement et propose de réessayer.
+- **Une voix ne se perd pas.** Si la transcription échoue, la page garde l'enregistrement et propose de réessayer. Si la page se
+  ferme, la transcription va au bout : elle est gardée et comptée.
 - **On ne laisse pas parler pour rien.** Quand Gemini refuse jusqu'à telle heure, le serveur le retient, et le micro le dit
   avant qu'on appuie.
 - **Un texte trop long pour ce qui a été écouté n'a pas été dit** : sur un enregistrement presque vide, Gemini recopie le

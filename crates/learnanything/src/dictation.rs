@@ -4,9 +4,10 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant as Stopwatch};
 
+use axum::body::Bytes;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use jiff::{Timestamp, tz::TimeZone};
@@ -16,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::api::{DictationState, Instant, Language, Notion, Trouble};
 use crate::config::Gemini;
-use crate::store::{self, DictationRecord, Expense, Store};
+use crate::store::{self, Expense, Store, Transcribed, Voice};
 use crate::{clock, id};
 
 /// Octets d'un enregistrement : dix minutes, même si le navigateur n'a pas suivi le débit demandé.
@@ -48,22 +49,25 @@ pub struct Dictation {
 }
 
 /// Une personne dont la voix se transcrit, jusqu'à ce que ce soit fini.
-struct Speaking<'a>(&'a Mutex<HashSet<i64>>, i64);
+struct Speaking {
+    dictation: Arc<Dictation>,
+    person: i64,
+}
 
-impl Drop for Speaking<'_> {
+impl Drop for Speaking {
     fn drop(&mut self) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.1);
+        locked(&self.dictation.speaking).remove(&self.person);
     }
 }
 
 /// Une prise de voix.
-pub struct Take<'a> {
+pub struct Take {
     pub person: i64,
-    pub course: &'a str,
+    pub course: String,
     pub language: Language,
     /// Les notions du parcours : leurs mots sont ceux qu'on attend.
-    pub notions: &'a [Notion],
-    pub audio: &'a [u8],
+    pub notions: Vec<Notion>,
+    pub audio: Bytes,
     pub mime: &'static str,
     /// La durée mesurée par la page, en secondes.
     pub measured: Option<f64>,
@@ -160,91 +164,107 @@ impl Dictation {
         if self.gemini.is_none() {
             return (DictationState::Off, None);
         }
-        match *self.paused.lock().unwrap_or_else(PoisonError::into_inner) {
+        match *locked(&self.paused) {
             Some(until) if until > now => (DictationState::Paused, Some(until)),
             _ => (DictationState::Ready, None),
         }
     }
 
     /// Fait transcrire une prise, la garde et la compte. Un texte vide : rien n'a été entendu.
-    pub async fn transcribe(&self, store: &Store, take: Take<'_>) -> Result<String, Missed> {
-        let now = clock::now();
-        let Some(gemini) = &self.gemini else { return Err(Missed::Failed) };
-        if let (_, Some(until)) = self.state(now) {
+    pub async fn transcribe(self: &Arc<Self>, store: &Arc<Store>, take: Take) -> Result<String, Missed> {
+        if let (_, Some(until)) = self.state(clock::now()) {
             return Err(Missed::Paused(until));
         }
-        if !self.speaking.lock().unwrap_or_else(PoisonError::into_inner).insert(take.person) {
+        if !locked(&self.speaking).insert(take.person) {
             return Err(Missed::Busy);
         }
-        let _speaking = Speaking(&self.speaking, take.person);
-        let settings = settings(take.language, take.notions);
-        // La voix d'abord : si la suite échoue, la trace reste.
-        let recording = self.keep(take.audio, take.mime, now).await;
-        let started = Stopwatch::now();
-        let reply = self.ask(gemini, &take, &settings).await;
-        let mut record = DictationRecord {
-            course: take.course.into(),
+        let speaking = Speaking { dictation: self.clone(), person: take.person };
+        let store = store.clone();
+        // Dans sa propre tâche : la page peut se fermer, la dictée se garde et se compte quand même.
+        let transcribed = tokio::spawn(async move { speaking.dictation.run(&store, &take).await });
+        transcribed.await.unwrap_or_else(|panic| {
+            tracing::error!("dictée : {panic}");
+            Err(Missed::Failed)
+        })
+    }
+
+    async fn run(&self, store: &Store, take: &Take) -> Result<String, Missed> {
+        let Some(gemini) = &self.gemini else { return Err(Missed::Failed) };
+        let now = clock::now();
+        let settings = settings(take.language, &take.notions);
+        let voice = Voice {
+            course: take.course.clone(),
             at: now,
-            recording,
+            recording: name(take.mime, now),
             mime: take.mime.into(),
             bytes: take.audio.len(),
             measured: take.measured,
-            waited: started.elapsed().as_secs_f64(),
             request: json!({ "model": gemini.model, "transcription_config": settings }).to_string(),
-            ..DictationRecord::default()
         };
-        let (raw, reply) = match reply {
-            Ok(reply) => reply,
-            Err(refused) => {
-                record.error = Some(refused.detail.clone());
-                store.keep_dictation(&record)?;
-                store.note_incident(take.person, Trouble::Dictation, &refused.detail, now)?;
-                tracing::warn!("dictée : {}", refused.detail);
-                return Err(self.pause(refused.pause));
+        // Notée avant d'être écrite : supprimer le parcours pendant ce temps saura l'effacer.
+        let id = store.begin_dictation(&voice)?;
+        self.keep(&voice.recording, &take.audio).await;
+
+        let started = Stopwatch::now();
+        let reply = self.ask(gemini, take, &settings).await;
+        let mut done = Transcribed { waited: started.elapsed().as_secs_f64(), ..Transcribed::default() };
+        let outcome = match reply {
+            Ok((raw, reply)) => {
+                let text = reply.text();
+                done.heard = reply.heard();
+                // À défaut de ce qu'il dit avoir écouté, ce que la page a mesuré.
+                let seconds = done.heard.or(take.measured.map(|seconds| seconds.clamp(0.0, LONGEST)));
+                done.invented = seconds.is_some_and(|seconds| invented(&text, seconds));
+                done.text = Some(text.clone());
+                done.response = Some(raw.to_string());
+                if let Some(seconds) = seconds {
+                    store.spend(take.person, Expense::Dictation(seconds), &clock::month(now), now)?;
+                }
+                Ok(if done.invented { String::new() } else { text })
+            }
+            Err(Refused { detail, pause }) => {
+                tracing::warn!("dictée : {detail}");
+                store.note_incident(take.person, Trouble::Dictation, &detail, now)?;
+                done.error = Some(detail);
+                Err(self.pause(pause))
             }
         };
-        let text = reply.text();
-        // À défaut de ce qu'il dit avoir écouté, ce que la page a mesuré.
-        let heard = reply.heard();
-        let seconds = heard.or(take.measured.map(|seconds| seconds.clamp(0.0, LONGEST)));
-        record.heard = heard;
-        record.invented = seconds.is_some_and(|seconds| invented(&text, seconds));
-        record.text = Some(text.clone());
-        record.response = Some(raw.to_string());
-        store.keep_dictation(&record)?;
-        if let Some(seconds) = seconds {
-            store.spend(take.person, Expense::Dictation(seconds), &clock::month(now), now)?;
+        if !store.end_dictation(id, &done)? {
+            self.erase(&[voice.recording]);
         }
-        Ok(if record.invented { String::new() } else { text })
+        outcome
     }
 
     fn pause(&self, seconds: Option<u64>) -> Missed {
         let Some(seconds) = seconds else { return Missed::Failed };
         let until = clock::now().saturating_add_unsigned(seconds.saturating_mul(1000));
-        *self.paused.lock().unwrap_or_else(PoisonError::into_inner) = Some(until);
+        *locked(&self.paused) = Some(until);
         Missed::Paused(until)
     }
 
-    async fn ask(&self, gemini: &Gemini, take: &Take<'_>, settings: &Value) -> Result<(Value, Reply), Refused> {
+    async fn ask(&self, gemini: &Gemini, take: &Take, settings: &Value) -> Result<(Value, Reply), Refused> {
         let failed = |what: &str, error: reqwest::Error| {
             // Sans l'adresse : elle n'apprend rien.
             Refused { detail: format!("{what} : {}", error.without_url()), pause: None }
         };
         let request = json!({
             "model": gemini.model,
-            "input": [{ "type": "audio", "data": STANDARD.encode(take.audio), "mime_type": take.mime }],
+            "input": [{ "type": "audio", "data": STANDARD.encode(&take.audio), "mime_type": take.mime }],
             "generation_config": { "transcription_config": settings },
         });
         let asked = self.client.post(&gemini.url).header("x-goog-api-key", &gemini.key).json(&request).send();
         let response = asked.await.map_err(|e| failed("Gemini ne répond pas", e))?;
         let status = response.status();
         let after = response.headers().get(header::RETRY_AFTER).and_then(|after| after.to_str().ok()?.parse().ok());
-        let raw: Value = response.json().await.map_err(|e| failed("Gemini répond de travers", e))?;
+        let body = response.text().await.map_err(|e| failed("Gemini s'interrompt", e))?;
+        // Un refus vaut par son code, même quand ce qui l'accompagne ne se lit pas.
+        let raw: Option<Value> = serde_json::from_str(&body).ok();
         if !status.is_success() {
-            let why = raw["error"]["message"].as_str().unwrap_or("sans dire pourquoi");
+            let why = raw.as_ref().and_then(|raw| raw["error"]["message"].as_str()).unwrap_or("sans dire pourquoi");
             let pause = (status == StatusCode::TOO_MANY_REQUESTS).then(|| after.unwrap_or(PAUSE));
             return Err(Refused { detail: format!("Gemini refuse ({}) : {why}", status.as_u16()), pause });
         }
+        let raw = raw.ok_or_else(|| Refused { detail: "Gemini répond de travers".into(), pause: None })?;
         let reply = Reply::deserialize(&raw)
             .map_err(|e| Refused { detail: format!("la réponse de Gemini ne se lit pas : {e}"), pause: None })?;
         match reply.status.as_deref() {
@@ -253,34 +273,45 @@ impl Dictation {
         }
     }
 
-    /// Garde la voix et rend son chemin sous le dossier des voix ; `None` si le disque refuse.
-    async fn keep(&self, audio: &[u8], mime: &str, now: Instant) -> Option<String> {
-        let at = Timestamp::from_millisecond(now).ok()?.to_zoned_datetime(TimeZone::system());
-        let extension = match mime {
-            "audio/mpeg" => "mp3",
-            mime => mime.strip_prefix("audio/")?,
-        };
-        let name = format!("{}-{}.{extension}", at.strftime("%Y-%m/%Y%m%dT%H%M%S"), &id::secret()[..8]);
-        let path = self.recordings.join(&name);
+    /// Garde la voix. Si le disque refuse, la dictée continue : on perd la trace, pas ce qui a été dit.
+    async fn keep(&self, recording: &str, audio: &[u8]) {
+        let path = self.recordings.join(recording);
         let kept = async {
-            tokio::fs::create_dir_all(path.parent()?).await.ok()?;
-            tokio::fs::write(&path, audio).await.ok()
+            if let Some(month) = path.parent() {
+                tokio::fs::create_dir_all(month).await?;
+            }
+            tokio::fs::write(&path, audio).await
         };
-        if kept.await.is_none() {
-            tracing::error!("dictée : la voix n'a pas pu être gardée dans {}", path.display());
-            return None;
+        if let Err(e) = kept.await {
+            tracing::error!("dictée : la voix n'a pas pu être gardée dans {} : {e}", path.display());
         }
-        Some(name)
     }
 
     /// Efface des voix gardées.
     pub fn erase(&self, recordings: &[String]) {
         for name in recordings {
-            if let Err(e) = std::fs::remove_file(self.recordings.join(name)) {
+            let path = self.recordings.join(name);
+            if path.exists()
+                && let Err(e) = std::fs::remove_file(path)
+            {
                 tracing::warn!("dictée : la voix {name} n'a pas pu être effacée : {e}");
             }
         }
     }
+}
+
+/// Le nom du fichier d'une voix, rangé par mois.
+fn name(mime: &str, now: Instant) -> String {
+    let at = Timestamp::from_millisecond(now).unwrap_or_default().to_zoned_datetime(TimeZone::system());
+    let extension = match mime {
+        "audio/mpeg" => "mp3",
+        mime => mime.strip_prefix("audio/").unwrap_or("audio"),
+    };
+    format!("{}-{}.{extension}", at.strftime("%Y-%m/%Y%m%dT%H%M%S"), &id::secret()[..8])
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Ce qu'on demande avec la voix : un texte propre, dans la langue du parcours, et les mots qu'on attend.

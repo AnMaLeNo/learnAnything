@@ -35,14 +35,19 @@ const SILENCE: Duration = Duration::from_secs(180);
 const SUMMARY_SILENCE: Duration = Duration::from_secs(600);
 /// Ce qu'on lui laisse pour s'éteindre une fois le tour fini : il écrit sa session.
 const GOODBYE: Duration = Duration::from_secs(15);
+/// Et pour refermer sa sortie d'erreur, qu'un processus à lui pourrait garder ouverte.
+const LAST_ERRORS: Duration = Duration::from_secs(2);
 
 /// Ce qu'il reçoit de l'environnement du programme : de quoi tourner.
 const INHERITED: [&str; 5] = ["HOME", "PATH", "LANG", "USER", "LOGNAME"];
 /// Ce que Claude Code glisserait de lui-même dans la conversation, ou ferait dans notre dos.
-const SWITCHED_OFF: [&str; 6] = [
+const SWITCHED_OFF: [&str; 7] = [
+    // Sans ces deux-là, `@/un/fichier` dans le message d'une personne lui donnerait le contenu de ce fichier : la base, les
+    // discussions des autres, le jeton du compte (constaté le 24 décembre 2026).
+    "CLAUDE_CODE_DISABLE_ATTACHMENTS",
+    "CLAUDE_CODE_DISABLE_FILE_MENTIONS",
     "CLAUDE_CODE_DISABLE_CURRENT_DATE",
     "CLAUDE_CODE_DISABLE_ENVIRONMENT_INFO",
-    "CLAUDE_CODE_DISABLE_ATTACHMENTS",
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
     "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
     "DISABLE_AUTOUPDATER",
@@ -73,9 +78,11 @@ pub struct Launch<'a> {
 /// Ce qui se passe pendant un tour.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// Il commence un message. S'il en avait un en cours, il le recommence : une liaison coupée fait refaire la demande.
+    Begin,
     /// La suite du message en cours.
     Text(String),
-    /// Un message fini.
+    /// Le message est fini. Voici son texte entier : c'est lui qui fait foi.
     Message(String),
     /// Un outil dont l'effet se montre a fait son travail.
     Done,
@@ -113,6 +120,8 @@ pub enum Cause {
     AccountLimit(Option<Instant>),
     /// Claude refuse le jeton du compte.
     SignedOut,
+    /// Claude refuse ce que contient la session : la reprendre donnerait le même refus.
+    Refused,
     /// Tout le reste : réessayer peut marcher.
     Broken,
 }
@@ -133,7 +142,9 @@ impl Tutor {
 
     /// Lui donne un message et raconte sa réponse à mesure.
     pub async fn answer(&self, launch: &Launch<'_>, text: &str, tell: impl FnMut(Event)) -> Outcome {
-        self.run(launch, text, false, tell).await
+        // Un message qui commence par une barre oblique serait une commande de Claude Code, qui n'irait pas jusqu'au modèle.
+        let text = if text.starts_with('/') { format!(" {text}") } else { text.to_string() };
+        self.run(launch, &text, false, tell).await
     }
 
     /// Fait résumer sa session.
@@ -168,7 +179,12 @@ impl Tutor {
             .spawn()
             .map_err(|e| Failure::broken(format!("« {} » ne se lance pas : {e}", self.claude.program.display())))?;
 
-        // Sa sortie d'erreur se lit à part : pleine, elle le bloquerait.
+        // Son entrée et sa sortie d'erreur ont chacune leur tâche : un tube plein d'un côté bloquerait tout.
+        let feeding = child.stdin.take().map(|mut input| {
+            let text = text.to_string();
+            // S'il est déjà mort, sa sortie d'erreur dira mieux pourquoi.
+            tokio::spawn(async move { _ = input.write_all(text.as_bytes()).await })
+        });
         let errors = child.stderr.take().map(|mut errors| {
             tokio::spawn(async move {
                 let mut text = Vec::new();
@@ -176,42 +192,49 @@ impl Tutor {
                 String::from_utf8_lossy(&text).trim().to_string()
             })
         });
-        if let Some(mut input) = child.stdin.take() {
-            // S'il est déjà mort, sa sortie d'erreur dira mieux pourquoi.
-            let _ = input.write_all(text.as_bytes()).await;
-        }
 
         let mut finish = None;
-        if let Some(output) = child.stdout.take() {
-            let mut lines = BufReader::new(output).lines();
-            let patience = if summary { SUMMARY_SILENCE } else { SILENCE };
-            loop {
-                let line = match timeout(patience, lines.next_line()).await {
-                    Ok(Ok(Some(line))) => line,
-                    Ok(_) => break,
-                    Err(_) => {
-                        let _ = child.kill().await;
-                        return Err(Failure::broken(format!("rien reçu de Claude Code en {} s", patience.as_secs())));
-                    }
-                };
-                match serde_json::from_str(&line) {
-                    Ok(Line::Result(end)) => {
-                        reading.dollars += end.dollars();
-                        finish = Some(end);
-                    }
-                    Ok(line) => {
-                        if let Err(failure) = reading.hear(line, tell) {
-                            let _ = child.kill().await;
-                            return Err(failure);
-                        }
-                    }
-                    Err(e) => tracing::warn!("une ligne de Claude Code ne se lit pas ({e}) : {}", start_of(&line)),
+        let mut lines = child.stdout.take().map(|output| BufReader::new(output).lines());
+        while let Some(lines) = &mut lines {
+            let patience = match (&finish, summary) {
+                (Some(_), _) => GOODBYE,
+                (None, true) => SUMMARY_SILENCE,
+                (None, false) => SILENCE,
+            };
+            let line = match timeout(patience, lines.next_line()).await {
+                Ok(Ok(Some(line))) => line,
+                Ok(_) => break,
+                // Il a fini mais traîne : ce qu'il a dit reste dit.
+                Err(_) if finish.is_some() => break,
+                Err(_) => {
+                    let _ = child.kill().await;
+                    return Err(Failure::broken(format!("rien reçu de Claude Code en {} s", patience.as_secs())));
                 }
+            };
+            match serde_json::from_str(&line) {
+                Ok(Line::Result(end)) => {
+                    reading.dollars += end.dollars();
+                    finish = Some(end);
+                }
+                Ok(line) => {
+                    if let Err(failure) = reading.hear(line, tell) {
+                        let _ = child.kill().await;
+                        return Err(failure);
+                    }
+                }
+                Err(e) => tracing::warn!("une ligne de Claude Code ne se lit pas ({e}) : {}", start_of(&line)),
             }
         }
         let code = goodbye(&mut child).await;
+        if let Some(feeding) = feeding {
+            feeding.abort();
+        }
         let errors = match errors {
-            Some(errors) => errors.await.unwrap_or_default(),
+            Some(mut errors) => {
+                let text = timeout(LAST_ERRORS, &mut errors).await;
+                errors.abort();
+                text.ok().and_then(Result::ok).unwrap_or_default()
+            }
             None => String::new(),
         };
         Ok(Closing { finish, errors: end_of(&errors), code })
@@ -284,11 +307,15 @@ impl Tutor {
         let home = self.claude.home.clone().or_else(|| Some(Path::new(&std::env::var_os("HOME")?).join(".claude")));
         let Some(Ok(projects)) = home.map(|home| std::fs::read_dir(home.join("projects"))) else { return };
         for project in projects.flatten() {
-            let file = project.path().join(format!("{session}.jsonl"));
-            if file.is_file()
-                && let Err(e) = std::fs::remove_file(&file)
-            {
-                tracing::warn!("impossible d'effacer {} : {e}", file.display());
+            // À côté de la conversation, un dossier au même nom garde ce qu'un résumé a mis de côté.
+            let folder = project.path().join(session);
+            let file = folder.with_extension("jsonl");
+            let erased = [
+                if file.is_file() { std::fs::remove_file(&file) } else { Ok(()) },
+                if folder.is_dir() { std::fs::remove_dir_all(&folder) } else { Ok(()) },
+            ];
+            for error in erased.into_iter().filter_map(Result::err) {
+                tracing::warn!("la session {session} n'est pas tout à fait effacée : {error}");
             }
         }
     }
@@ -304,6 +331,8 @@ struct Closing {
 /// Ce qu'on retient d'un tour en le lisant.
 #[derive(Default)]
 struct Reading {
+    /// Il a dit de quels outils il dispose, et ce sont les nôtres.
+    isolated: bool,
     dollars: f64,
     context: Option<u64>,
     /// Les outils appelés dont l'effet se montrera, en attente de leur résultat.
@@ -317,10 +346,15 @@ struct Reading {
 impl Reading {
     fn hear(&mut self, line: Line, tell: &mut impl FnMut(Event)) -> Result<(), Failure> {
         match line {
-            Line::System(system) if system.subtype == "init" => isolated(&system)?,
+            Line::System(system) if system.subtype == "init" => {
+                check_tools(&system)?;
+                self.isolated = true;
+            }
             Line::System(System { compact_metadata: Some(summary), .. }) => self.context = Some(summary.post_tokens),
+            Line::StreamEvent { event } if event.kind == "message_start" => tell(Event::Begin),
             Line::StreamEvent { event } => {
                 if let Some(text) = event.delta.text.filter(|text| !text.is_empty()) {
+                    self.trusted()?;
                     tell(Event::Text(text));
                 }
             }
@@ -335,6 +369,7 @@ impl Reading {
                     self.refusal = Some((kind, said.unwrap_or_default()));
                     return Ok(());
                 }
+                self.trusted()?;
                 self.context = usage.map(stream::Usage::context).filter(|size| *size > 0).or(self.context);
                 for block in blocks {
                     match block {
@@ -367,11 +402,21 @@ impl Reading {
         Ok(())
     }
 
-    fn end(self: &Reading, finish: &Finish) -> End {
+    /// Rien de ce qu'il écrit ne passe tant qu'on ne sait pas de quoi il dispose.
+    fn trusted(&self) -> Result<(), Failure> {
+        if self.isolated {
+            Ok(())
+        } else {
+            Err(Failure::broken("le tuteur a parlé sans dire de quels outils il dispose"))
+        }
+    }
+
+    fn end(&self, finish: &Finish) -> End {
         if finish.startup_failure_reason.as_deref() == Some("resume_target_not_found") {
             return End::SessionLost;
         }
-        if !finish.is_error {
+        let refused = finish.stop_reason.as_deref() == Some("refusal");
+        if !finish.is_error && !refused {
             return End::Finished;
         }
         let (kind, said) = self.refusal.clone().unwrap_or_default();
@@ -386,6 +431,9 @@ impl Reading {
             ("authentication_failed" | "oauth_org_not_allowed" | "account_on_hold", _) | (_, Some(401 | 403)) => {
                 Cause::SignedOut
             }
+            // Une demande que l'API ne prendra jamais, telle quelle : trop longue, abîmée, contraire à ses règles.
+            (_, Some(400 | 413 | 422)) => Cause::Refused,
+            _ if refused => Cause::Refused,
             _ => Cause::Broken,
         };
         End::Failed(Failure { cause, detail })
@@ -400,7 +448,7 @@ fn shows(name: &str) -> bool {
 
 /// Il a nos outils, tous, et rien d'autre. Une mise à jour de Claude Code qui lui en donnerait de nouveaux, ou un serveur
 /// qui n'a pas répondu, se voit ici plutôt que chez un élève.
-fn isolated(init: &System) -> Result<(), Failure> {
+fn check_tools(init: &System) -> Result<(), Failure> {
     let expected: HashSet<String> = tools::NAMES.iter().map(|tool| format!("mcp__{}__{tool}", tools::SERVER)).collect();
     let given: HashSet<String> = init.tools.iter().cloned().collect();
     if given == expected {
@@ -520,18 +568,26 @@ mod tests {
         let extra = hear(&[&init(&format!(r#"{ours},"Bash""#))]).2.unwrap_err();
         assert!(extra.detail.contains("en trop : Bash"), "{}", extra.detail);
         assert!(hear(&[&init("")]).2.unwrap_err().detail.contains("manquants : mcp__cours__"));
+        // Sans `init`, ou s'il ne se lit pas, on ne sait pas : rien ne passe.
+        let spoken = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Bonjour."}]}}"#;
+        let (events, _, unknown) = hear(&[spoken]);
+        assert_eq!((events, unknown.is_err()), (vec![], true));
     }
 
     #[test]
     fn une_reponse_se_raconte_dans_l_ordre() {
+        let ours = tools::NAMES.map(|tool| format!(r#""mcp__cours__{tool}""#)).join(",");
+        let init = format!(r#"{{"type":"system","subtype":"init","tools":[{ours}]}}"#);
         let (events, reading, _) = hear(&[
+            &init,
+            r#"{"type":"stream_event","event":{"type":"message_start","message":{}}}"#,
             r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Ju"}}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Juste.\n"}],"usage":{"input_tokens":2,"cache_read_input_tokens":4000,"output_tokens":98}}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__cours__creer_notion","input":{}}]}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"mcp__cours__lister_notions","input":{}}]}}"#,
             r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2"},{"type":"tool_result","tool_use_id":"t1"}]}}"#,
         ]);
-        assert_eq!(events, [Event::Text("Ju".into()), Event::Message("Juste.".into()), Event::Done]);
+        assert_eq!(events, [Event::Begin, Event::Text("Ju".into()), Event::Message("Juste.".into()), Event::Done]);
         assert_eq!(reading.context, Some(4100));
     }
 
@@ -560,6 +616,10 @@ mod tests {
 
         let refused = Reading::default().end(&finish(r#"{"is_error":true,"api_error_status":401,"result":"Failed"}"#));
         assert!(matches!(refused, End::Failed(Failure { cause: Cause::SignedOut, .. })));
+        for line in [r#"{"is_error":true,"api_error_status":400}"#, r#"{"is_error":false,"stop_reason":"refusal"}"#] {
+            let refused = Reading::default().end(&finish(line));
+            assert!(matches!(refused, End::Failed(Failure { cause: Cause::Refused, .. })), "{line}");
+        }
         let lost = finish(r#"{"is_error":true,"startup_failure_reason":"resume_target_not_found"}"#);
         assert_eq!(Reading::default().end(&lost), End::SessionLost);
     }
@@ -571,10 +631,12 @@ mod tests {
         std::fs::create_dir_all(&project).unwrap();
         for session in ["a", "b"] {
             std::fs::write(project.join(format!("{session}.jsonl")), "").unwrap();
+            std::fs::create_dir(project.join(session)).unwrap();
         }
         let mut tutor = tutor(home.path());
         tutor.claude.home = Some(home.path().to_path_buf());
         tutor.forget("a");
-        assert!(!project.join("a.jsonl").exists() && project.join("b.jsonl").exists());
+        assert!(!project.join("a.jsonl").exists() && !project.join("a").exists());
+        assert!(project.join("b.jsonl").exists() && project.join("b").exists());
     }
 }

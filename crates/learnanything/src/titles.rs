@@ -1,8 +1,5 @@
 //! Les titres des notions : les comparer, et en tirer les mots par lesquels un texte les désigne.
 
-use unicode_normalization::UnicodeNormalization;
-use unicode_normalization::char::is_combining_mark;
-
 /// Au-delà, ce qui est entre parenthèses est une explication, pas un autre nom.
 const LONGEST_ALIAS: usize = 24;
 
@@ -11,20 +8,21 @@ pub fn tidy(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Le même texte sans accents ni majuscules.
-pub fn plain(text: &str) -> String {
-    tidy(text).nfkd().filter(|c| !is_combining_mark(*c)).collect::<String>().to_lowercase()
-}
-
-/// Deux titres pour la même notion : « Dérivée » et « derivee ».
+/// Deux fois le même titre, aux espaces et à la première majuscule près. Pas plus : « Symbole Σ » et « Symbole σ » sont deux
+/// notions, « ou » et « où » aussi.
 pub fn same(a: &str, b: &str) -> bool {
-    plain(a) == plain(b)
+    let core = |title: &str| {
+        let title = tidy(title);
+        let mut letters = title.chars();
+        letters.next().map(|first| first.to_lowercase().chain(letters).collect::<String>())
+    };
+    core(a) == core(b)
 }
 
 /// Le même titre, à un article ou une parenthèse près : « La pente » et « Pente (d'une droite) ».
 pub fn alike(a: &str, b: &str) -> bool {
-    let core = |title: &str| plain(&without_article(split(&tidy(title)).0));
-    core(a) == core(b)
+    let core = |title: &str| without_article(split(&tidy(title)).0);
+    same(&core(a), &core(b))
 }
 
 /// Un titre et ce qu'il dit entre parenthèses, à la fin.
@@ -60,9 +58,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn un_titre_se_reconnait_sans_ses_accents_ni_sa_casse() {
-        assert!(same("Dérivée", "  derivee "));
-        assert!(!same("Dérivée", "Dérivable"));
+    fn deux_notions_voisines_ne_se_confondent_pas() {
+        assert!(same("Dérivée", "  dérivée ") && same("le  signe égal", "Le signe égal"));
+        for (a, b) in [("Symbole Σ", "Symbole σ"), ("où", "ou"), ("Dérivée", "Dérivable"), ("И", "Й")] {
+            assert!(!same(a, b), "{a} et {b}");
+        }
     }
 
     #[test]

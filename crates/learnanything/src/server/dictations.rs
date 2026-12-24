@@ -43,10 +43,10 @@ pub async fn dictate(
     }
     let take = Take {
         person: person.id,
-        course: &id,
+        course: course.id,
         language: course.language,
-        notions: &app.store.notions_of(&id)?,
-        audio: &audio,
+        notions: app.store.notions_of(&id)?,
+        audio,
         mime,
         measured: read("x-duration").and_then(|seconds| seconds.parse().ok()).filter(|s: &f64| s.is_finite()),
     };

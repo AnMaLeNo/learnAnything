@@ -2,8 +2,13 @@
 
 use std::collections::HashMap;
 
-use serde::Deserialize;
 use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer};
+
+/// Un champ qui manque ou qui vaut `null` prend sa valeur par défaut : ce qu'on ne sait pas ne doit pas faire perdre le reste.
+fn or_default<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(value: D) -> Result<T, D::Error> {
+    Option::deserialize(value).map(Option::unwrap_or_default)
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -29,10 +34,11 @@ pub enum Line {
 
 #[derive(Debug, Deserialize)]
 pub struct System {
+    #[serde(default, deserialize_with = "or_default")]
     pub subtype: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub tools: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub mcp_servers: Vec<McpServer>,
     pub compact_metadata: Option<Compacted>,
 }
@@ -51,7 +57,10 @@ pub struct Compacted {
 
 #[derive(Debug, Deserialize)]
 pub struct Partial {
-    #[serde(default)]
+    /// `message_start` : le modèle commence un message. S'il en avait déjà un en cours, il le recommence.
+    #[serde(rename = "type", default, deserialize_with = "or_default")]
+    pub kind: String,
+    #[serde(default, deserialize_with = "or_default")]
     pub delta: Delta,
 }
 
@@ -110,18 +119,18 @@ impl Message {
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
-#[serde(default)]
 pub struct Usage {
-    input_tokens: u64,
-    cache_creation_input_tokens: u64,
-    cache_read_input_tokens: u64,
-    output_tokens: u64,
+    input_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
 }
 
 impl Usage {
     /// La taille de la session après ce message : tout ce qui a été lu, et ce qui vient d'être écrit.
     pub fn context(self) -> u64 {
-        self.input_tokens + self.cache_creation_input_tokens + self.cache_read_input_tokens + self.output_tokens
+        let Self { input_tokens, cache_creation_input_tokens, cache_read_input_tokens, output_tokens } = self;
+        [input_tokens, cache_creation_input_tokens, cache_read_input_tokens, output_tokens].into_iter().flatten().sum()
     }
 }
 
@@ -129,14 +138,14 @@ impl Usage {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RateLimit {
+    #[serde(default, deserialize_with = "or_default")]
     pub status: String,
     pub resets_at: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub unified_windows: Windows,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
-#[serde(default)]
 pub struct Windows {
     pub five_hour: Option<Quota>,
     pub seven_day: Option<Quota>,
@@ -152,21 +161,22 @@ pub struct Quota {
 /// La fin du tour.
 #[derive(Debug, Deserialize)]
 pub struct Finish {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub is_error: bool,
     pub result: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub errors: Vec<String>,
+    pub stop_reason: Option<String>,
     pub startup_failure_reason: Option<String>,
     pub api_error_status: Option<u16>,
     /// Ce que ce lancement a consommé, modèle par modèle. (`total_cost_usd`, lui, compte toute la session.)
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     model_usage_since_last_result: HashMap<String, Spending>,
 }
 
 #[derive(Debug, Deserialize)]
 struct Spending {
-    #[serde(rename = "costUSD")]
+    #[serde(rename = "costUSD", default, deserialize_with = "or_default")]
     cost: f64,
 }
 
@@ -223,6 +233,22 @@ mod tests {
         };
         assert!((finish.dollars() - 0.0033024).abs() < 1e-9, "le coût de ce tour, pas celui de la session");
         assert!(matches!(read(r#"{"type":"du_nouveau","x":1}"#), Line::Other));
+    }
+
+    #[test]
+    fn un_champ_accessoire_vide_ne_fait_pas_perdre_la_ligne() {
+        let Line::Assistant(said) = read(
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Oui."}],"usage":{"input_tokens":7,"output_tokens":null}}}"#,
+        ) else {
+            panic!()
+        };
+        assert_eq!(said.message.usage.map(Usage::context), Some(7));
+        let Line::Result(finish) = read(
+            r#"{"type":"result","is_error":null,"errors":null,"model_usage_since_last_result":{"x":{"costUSD":null}}}"#,
+        ) else {
+            panic!()
+        };
+        assert_eq!((finish.is_error, finish.dollars()), (false, 0.0));
     }
 
     #[test]

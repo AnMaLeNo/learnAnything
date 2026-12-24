@@ -22,18 +22,24 @@ pub struct Spent {
     pub minutes: f64,
 }
 
-/// Une dictée, telle qu'on la garde.
+/// Une voix qu'on va faire transcrire.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct DictationRecord {
+pub struct Voice {
     pub course: String,
     pub at: Instant,
-    pub recording: Option<String>,
+    /// Le fichier, sous le dossier des voix.
+    pub recording: String,
     pub mime: String,
     pub bytes: usize,
     pub measured: Option<f64>,
-    pub heard: Option<f64>,
-    pub waited: f64,
     pub request: String,
+}
+
+/// Ce que sa transcription a donné.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Transcribed {
+    pub waited: f64,
+    pub heard: Option<f64>,
     pub response: Option<String>,
     pub text: Option<String>,
     pub invented: bool,
@@ -109,29 +115,25 @@ impl Store {
             .collect()
     }
 
-    pub fn keep_dictation(&self, dictation: &DictationRecord) -> Result<()> {
-        let d = dictation;
-        self.db().execute(
-            "INSERT INTO dictations (course, at, recording, mime, bytes, measured, heard, waited, request, response,
-                text, invented, error)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![
-                d.course,
-                d.at,
-                d.recording,
-                d.mime,
-                d.bytes.cast_signed(),
-                d.measured,
-                d.heard,
-                d.waited,
-                d.request,
-                d.response,
-                d.text,
-                d.invented,
-                d.error
-            ],
+    /// Note une dictée avant de la faire transcrire, et avant d'écrire la voix : supprimer le parcours saura l'effacer.
+    pub fn begin_dictation(&self, voice: &Voice) -> Result<i64> {
+        let Voice { course, at, recording, mime, bytes, measured, request } = voice;
+        let db = self.db();
+        db.execute(
+            "INSERT INTO dictations (course, at, recording, mime, bytes, measured, request) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            params![course, at, recording, mime, bytes.cast_signed(), measured, request],
         )?;
-        Ok(())
+        Ok(db.last_insert_rowid())
+    }
+
+    /// Faux si la dictée n'est plus là : son parcours a été supprimé entre-temps.
+    pub fn end_dictation(&self, id: i64, done: &Transcribed) -> Result<bool> {
+        let Transcribed { waited, heard, response, text, invented, error } = done;
+        let changed = self.db().execute(
+            "UPDATE dictations SET waited = ?, heard = ?, response = ?, text = ?, invented = ?, error = ? WHERE id = ?",
+            params![waited, heard, response, text, invented, error, id],
+        )?;
+        Ok(changed > 0)
     }
 
     /// Les dictées depuis cet instant, et celles qui ont échoué.

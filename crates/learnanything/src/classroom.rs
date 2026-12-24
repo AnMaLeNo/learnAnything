@@ -2,19 +2,19 @@
 //!
 //! Un parcours a une *pièce* tant qu'il s'y passe quelque chose, ou qu'une page le regarde. Tout ce qui s'ajoute à la
 //! discussion passe par elle, sous un seul verrou : une page qui arrive reçoit un état, puis exactement ce qui le suit.
+//!
+//! Ce que le tuteur est en train d'écrire n'est qu'un aperçu : son message entre dans la base une fois fini, d'un bloc.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::{Notify, Semaphore, broadcast};
-use tokio::task::AbortHandle;
 
 use crate::api::{AccountUsage, Content, Entry, Instant, Live, Notion, Page, Trouble, Turn};
 use crate::config::Rest;
-use crate::speech::{Said, Speech};
+use crate::speech::Speech;
 use crate::store::{self, Draft, Expense, Lesson, Refused, Store};
-use crate::titles::tidy;
 use crate::tutor::prompts::{self, Ask};
 use crate::tutor::{Cause, End, Event, Failure, Launch, Outcome, Session, Tutor};
 use crate::{cards, clock, id};
@@ -44,29 +44,30 @@ pub struct Classroom {
     passes: Mutex<HashMap<String, String>>,
     seats: Semaphore,
     account: Mutex<Option<AccountUsage>>,
-    /// Un tour vient de finir.
+    /// Un travail vient de finir.
     quieter: Notify,
 }
 
 #[derive(Default)]
 struct Rooms {
     open: HashMap<String, Room>,
+    /// Les tours en cours, par personne. Celui d'un parcours supprimé compte jusqu'à sa fin.
+    learners: HashMap<i64, usize>,
+    /// Les sessions qu'on efface.
+    erasing: usize,
     /// Le programme s'arrête : plus aucun tour ne commence.
     closing: bool,
 }
 
 struct Room {
-    /// À qui répond le tour en cours.
-    learner: Option<i64>,
     turn: Option<Turn>,
-    /// De quoi arrêter le tour en cours, ou le résumé.
-    lesson: Option<AbortHandle>,
-    summary: Option<AbortHandle>,
     /// Le message que le tuteur est en train d'écrire.
     speech: Speech,
     /// Les notions qu'il vient d'enregistrer ou de corriger par un outil, dans l'ordre : elles se montrent quand il lit que
     /// c'est fait, donc après ce qu'il a écrit avant.
-    learned: VecDeque<(Notion, Kept)>,
+    kept: VecDeque<(Notion, Kept)>,
+    /// La base a refusé une partie de sa réponse.
+    spoiled: Option<store::Error>,
     pages: broadcast::Sender<Live>,
     /// Qui se sert de la session du tuteur : un tour, ou un résumé.
     session: Arc<tokio::sync::Mutex<()>>,
@@ -107,12 +108,10 @@ pub struct Seat {
 impl Default for Room {
     fn default() -> Self {
         Self {
-            learner: None,
             turn: None,
-            lesson: None,
-            summary: None,
             speech: Speech::default(),
-            learned: VecDeque::new(),
+            kept: VecDeque::new(),
+            spoiled: None,
             pages: broadcast::channel(BACKLOG).0,
             session: Arc::default(),
         }
@@ -128,12 +127,42 @@ impl Room {
     fn deserted(&self) -> bool {
         self.turn.is_none() && self.pages.receiver_count() == 0 && Arc::strong_count(&self.session) == 1
     }
+
+    /// Efface l'aperçu du message en cours.
+    fn clear_preview(&mut self) {
+        self.speech = Speech::default();
+        let Some(turn) = self.turn.as_mut().filter(|turn| !turn.text.is_empty()) else { return };
+        turn.text.clear();
+        let turn = Some(turn.clone());
+        self.tell(Live::Turn { turn });
+    }
 }
 
 impl Rooms {
     fn enter(&mut self, course: &str) -> &mut Room {
         self.open.retain(|_, room| !room.deserted());
         self.open.entry(course.to_string()).or_default()
+    }
+
+    /// Un tour peut commencer dans ce parcours, pour cette personne.
+    fn available(&self, person: i64, course: &str) -> Result<(), Denied> {
+        if self.closing {
+            return Err(Denied::Closing);
+        }
+        if self.open.get(course).is_some_and(|room| room.turn.is_some()) {
+            return Err(Denied::Busy);
+        }
+        if self.learners.get(&person).is_some_and(|turns| *turns >= EACH) {
+            return Err(Denied::Elsewhere);
+        }
+        Ok(())
+    }
+
+    fn leave(&mut self, person: i64) {
+        if let Some(turns) = self.learners.get_mut(&person) {
+            *turns -= 1;
+        }
+        self.learners.retain(|_, turns| *turns > 0);
     }
 }
 
@@ -162,6 +191,17 @@ impl Classroom {
 
     fn rooms(&self) -> MutexGuard<'_, Rooms> {
         locked(&self.rooms)
+    }
+
+    /// Au démarrage : les réponses emportées par un arrêt brutal deviennent des échecs, qu'on peut relancer.
+    pub fn recover(&self) -> store::Result<()> {
+        for course in self.store.interrupted()? {
+            let failure = Failure::broken("le programme s'est arrêté pendant la réponse");
+            let mut rooms = self.rooms();
+            self.fail(rooms.enter(&course), &course, &failure);
+            self.store.set_answering(&course, false)?;
+        }
+        Ok(())
     }
 
     // Les pages.
@@ -204,26 +244,39 @@ impl Classroom {
         self.drop_failure(&mut rooms, course)?;
         let entry = self.store.say(course, text, key, clock::now())?;
         rooms.enter(course).tell(Live::Entry { entry });
-        let unanswered = self.store.unanswered(course)?.join("\n\n");
-        self.begin(&mut rooms, person, course, Ask::Answer(unanswered))
+        self.begin(&mut rooms, person, course, Ask::Answer(self.store.unanswered(course)?))
     }
 
-    /// Relance une réponse qui a échoué, ou qu'un arrêt brutal a emportée.
+    /// Relance une réponse qui a échoué.
     pub fn retry(self: &Arc<Self>, person: i64, course: &str) -> Result<(), Denied> {
         let mut rooms = self.rooms();
         rooms.available(person, course)?;
         let failed = self.drop_failure(&mut rooms, course)?;
         let unanswered = self.store.unanswered(course)?;
         let ask = if !unanswered.is_empty() {
-            Ask::Answer(unanswered.join("\n\n"))
-        } else if self.store.page(course, None, 1)?.entries.is_empty() {
-            Ask::Opening
-        } else if failed {
-            Ask::Resume
-        } else {
+            Ask::Answer(unanswered)
+        } else if !failed {
             return Err(Denied::Nothing);
+        } else {
+            match self.read_since_answer(course)? {
+                read if read.is_empty() => Ask::Opening,
+                read => Ask::Resume(read),
+            }
         };
         self.begin(&mut rooms, person, course, ask)
+    }
+
+    /// Ce que la personne a lu de la réponse en cours, depuis son dernier message.
+    fn read_since_answer(&self, course: &str) -> store::Result<String> {
+        let entries = self.store.page(course, None, REMEMBERED)?.entries;
+        let since =
+            entries.iter().rposition(|entry| matches!(entry.content, Content::Learner { .. })).map_or(0, |at| at + 1);
+        let read = entries[since..].iter().filter_map(|entry| match &entry.content {
+            Content::Tutor { text } => Some(text.clone()),
+            Content::Learned { title, .. } => Some(format!("(« {title} » est enregistrée.)")),
+            _ => None,
+        });
+        Ok(read.collect::<Vec<_>>().join("\n\n"))
     }
 
     /// Retire de la discussion une réponse échouée que la suite remplace.
@@ -235,27 +288,24 @@ impl Classroom {
         Ok(failed.is_some())
     }
 
-    /// Le tour vit dans sa propre tâche : il va au bout même si toutes les pages se ferment.
+    /// Le tour vit dans sa propre tâche : il va au bout même si toutes les pages se ferment, ou si le parcours est supprimé.
     fn begin(self: &Arc<Self>, rooms: &mut Rooms, person: i64, course: &str, ask: Ask) -> Result<(), Denied> {
-        rooms.available(person, course)?;
+        self.store.set_answering(course, true)?;
+        *rooms.learners.entry(person).or_default() += 1;
         let room = rooms.enter(course);
-        room.learner = Some(person);
         let turn = Turn { since: clock::now(), text: String::new() };
         room.turn = Some(turn.clone());
         room.tell(Live::Turn { turn: Some(turn) });
-        let lesson = tokio::spawn({
-            let (classroom, course) = (self.clone(), course.to_string());
-            async move { classroom.teach(&course, &ask).await }
-        });
-        room.lesson = Some(lesson.abort_handle());
         let (classroom, course) = (self.clone(), course.to_string());
         tokio::spawn(async move {
-            // Une panique dans un tour ne doit pas laisser le parcours « en train de répondre » pour toujours.
-            let outcome = lesson.await.unwrap_or_else(|e| match e.is_cancelled() {
-                true => Ok(()),
-                false => Err(Failure::broken(format!("le programme a paniqué : {e}"))),
+            let lesson = tokio::spawn({
+                let (classroom, course) = (classroom.clone(), course.clone());
+                async move { classroom.teach(&course, &ask).await }
             });
-            classroom.finish(&course, outcome);
+            // Une panique dans un tour ne doit pas laisser le parcours « en train de répondre » pour toujours.
+            let outcome =
+                lesson.await.unwrap_or_else(|e| Err(Failure::broken(format!("le programme a paniqué : {e}"))));
+            classroom.finish(person, &course, outcome);
         });
         Ok(())
     }
@@ -275,9 +325,10 @@ impl Classroom {
             let name = known.clone().unwrap_or_else(id::uuid);
             let session = if known.is_some() {
                 Session::Resume(&name)
-            } else {
-                self.store.open_session(course, &name).map_err(broken)?;
+            } else if self.store.open_session(course, &name).map_err(broken)? {
                 Session::New(&name)
+            } else {
+                return Ok(()); // le parcours vient d'être supprimé
             };
             let launch = Launch { system: &system, session, pass: &pass.secret };
             let mut spoke = false;
@@ -295,7 +346,14 @@ impl Classroom {
             match end {
                 End::Finished if spoke => return Ok(()),
                 End::Finished => return Err(Failure::broken("le tuteur a fini son tour sans rien écrire")),
-                End::Failed(failure) => return Err(failure),
+                End::Failed(failure) => {
+                    if failure.cause == Cause::Refused {
+                        // La reprendre donnerait le même refus : la prochaine réponse partira d'une session neuve.
+                        self.store.leave_session(course).map_err(broken)?;
+                        self.tutor.forget(&name);
+                    }
+                    return Err(failure);
+                }
                 End::SessionLost if known.is_some() => {
                     tracing::warn!("la session du parcours {course} n'existe plus : une autre prend la suite");
                     known = None;
@@ -307,131 +365,135 @@ impl Classroom {
 
     /// Le message tel que le tuteur le reçoit, et la dernière notion d'ailleurs qu'il connaîtra ensuite.
     fn compose(&self, lesson: &Lesson, ask: &Ask, fresh: bool) -> store::Result<(String, i64)> {
-        let course = &lesson.course;
+        let (course, note) = (&lesson.course, lesson.note.as_deref());
         let (news, told) = self.store.learned_elsewhere(course, if fresh { 0 } else { lesson.told })?;
         if !fresh || *ask == Ask::Opening {
-            return Ok((prompts::message(ask, &news, lesson.note.as_deref()), told));
+            return Ok((prompts::message(ask, &news, note), told));
         }
         let mut recent = self.store.page(course, None, REMEMBERED)?.entries;
         // Ce à quoi il répond vient à part, à la fin.
         while matches!(recent.last(), Some(Entry { content: Content::Learner { .. }, .. })) {
             recent.pop();
         }
-        Ok((prompts::recovery(ask, &self.store.notions_of(course)?, &news, &recent), told))
+        let mut ask = ask.clone();
+        // La session d'avant a été refusée, peut-être pour l'un de ces messages : seul le dernier est donné.
+        if let Ask::Answer(said) = &mut ask
+            && lesson.session.is_none()
+        {
+            said.drain(..said.len().saturating_sub(1));
+        }
+        Ok((prompts::recovery(&ask, &self.store.notions_of(course)?, &news, &recent, note), told))
     }
 
     fn hear(&self, course: &str, event: Event) {
+        if let Event::Account(usage) = event {
+            *locked(&self.account) = Some(usage);
+            return;
+        }
         let mut rooms = self.rooms();
+        // Sans pièce, le parcours a été supprimé : le tour finit sans personne.
         let Some(room) = rooms.open.get_mut(course) else { return };
         match event {
-            Event::Text(more) => {
-                let said = room.speech.hear(&more);
-                self.voice(room, course, said);
+            Event::Begin => room.clear_preview(),
+            Event::Text(text) => {
+                let declared = room.speech.hear(&text);
+                if let Some(turn) = &mut room.turn {
+                    turn.text.push_str(&text);
+                }
+                room.tell(Live::Text { text });
+                self.record(room, course, declared);
             }
             Event::Message(whole) => {
-                let said = room.speech.end(&whole);
-                self.voice(room, course, said);
-                self.close_message(room, course);
+                let declared = room.speech.end(&whole);
+                if let Some(turn) = &mut room.turn {
+                    turn.text.clear();
+                }
+                self.add(room, course, Content::Tutor { text: whole });
+                self.record(room, course, declared);
             }
-            Event::Done => self.show_kept(room, course),
-            Event::Account(usage) => *locked(&self.account) = Some(usage),
+            Event::Done => {
+                if let Some((notion, kept)) = room.kept.pop_front() {
+                    self.show(room, course, notion, kept);
+                }
+            }
+            Event::Account(_) => {}
         }
     }
 
-    fn voice(&self, room: &mut Room, course: &str, said: Vec<Said>) {
-        for said in said {
-            match said {
-                Said::Text(text) => {
-                    if let Some(turn) = &mut room.turn {
-                        turn.text.push_str(&text);
-                    }
-                    room.tell(Live::Text { text });
-                }
-                Said::Learned(title) => {
-                    self.close_message(room, course);
-                    match self.declare(course, &tidy(&title)) {
-                        Ok(Some(notion)) => self.show(room, course, notion, Kept::New),
-                        Ok(None) => {}
-                        Err(e) => tracing::error!("parcours {course} : la notion « {title} » est perdue : {e}"),
-                    }
-                }
+    /// Enregistre les notions que le tuteur déclare apprises dans son message, avec ce qu'il en a écrit.
+    fn record(&self, room: &mut Room, course: &str, declared: Vec<String>) {
+        for title in declared {
+            match self.declare(course, &title) {
+                Ok(Some(notion)) => room.tell(Live::Notion { notion }),
+                Ok(None) => {}
+                Err(e) => room.spoiled = Some(e),
             }
         }
     }
 
-    /// Ce qui est écrit jusqu'ici devient un élément de la discussion.
-    fn close_message(&self, room: &mut Room, course: &str) {
-        let written = room.turn.as_mut().map(|turn| std::mem::take(&mut turn.text)).unwrap_or_default();
-        let text = written.trim();
-        if !text.is_empty() {
-            self.add(room, course, Content::Tutor { text: text.into() });
-        }
-    }
-
-    /// Enregistre une notion que le tuteur déclare apprise, avec ce qu'il en a écrit. Il ne lit pas la réponse : si la fiche ne
-    /// peut pas se faire, il l'apprendra avec le prochain message.
+    /// Il ne lit pas la réponse : si la fiche ne peut pas se faire, il l'apprendra avec le prochain message.
     fn declare(&self, course: &str, title: &str) -> store::Result<Option<Notion>> {
         let taught = self.store.taught(course, REREAD)?;
-        let Some(explanation) = cards::explanation(taught.iter().rev().map(String::as_str), title) else {
-            self.store.leave_note(course, &prompts::unexplained(title))?;
-            return Ok(None);
-        };
-        // Déjà enregistrée : il l'a déclarée deux fois, et il n'y a rien à dire.
-        Ok(self.store.learn(course, title, &explanation, clock::now())?.ok())
-    }
-
-    /// Montre la plus ancienne des notions enregistrées par un outil qui ne l'est pas encore.
-    fn show_kept(&self, room: &mut Room, course: &str) {
-        if let Some((notion, kept)) = room.learned.pop_front() {
-            self.show(room, course, notion, kept);
+        let messages: Vec<&str> = taught.iter().rev().map(String::as_str).collect();
+        match cards::explanation(&messages, title) {
+            // Déjà enregistrée : il l'a déclarée deux fois, et il n'y a rien à dire.
+            Some(explanation) => Ok(self.store.learn(course, title, &explanation, clock::now())?.ok()),
+            None if self.store.has_notion(course, title)? => Ok(None),
+            None => self.store.leave_note(course, &prompts::unexplained(title)).map(|()| None),
         }
     }
 
-    fn show(&self, room: &Room, course: &str, notion: Notion, kept: Kept) {
+    /// Montre une notion enregistrée ou corrigée par un outil.
+    fn show(&self, room: &mut Room, course: &str, notion: Notion, kept: Kept) {
         let (id, title) = (notion.id, notion.title.clone());
         room.tell(Live::Notion { notion });
-        self.add(
-            room,
-            course,
-            match kept {
-                Kept::New => Content::Learned { notion: id, title },
-                Kept::Corrected => Content::Corrected { notion: id, title },
-            },
-        );
+        let content = match kept {
+            Kept::New => Content::Learned { notion: id, title },
+            Kept::Corrected => Content::Corrected { notion: id, title },
+        };
+        self.add(room, course, content);
     }
 
-    fn add(&self, room: &Room, course: &str, content: Content) {
+    fn add(&self, room: &mut Room, course: &str, content: Content) {
         match self.store.add_entry(course, content, clock::now()) {
             Ok(entry) => room.tell(Live::Entry { entry }),
-            // Le parcours vient d'être supprimé, ou le disque refuse : le tour continue, sans trace.
-            Err(e) => tracing::error!("parcours {course} : un élément de la discussion est perdu : {e}"),
+            Err(e) => room.spoiled = Some(e),
         }
     }
 
-    fn finish(&self, course: &str, outcome: Result<(), Failure>) {
+    fn finish(&self, person: i64, course: &str, outcome: Result<(), Failure>) {
         let mut rooms = self.rooms();
+        rooms.leave(person);
         if let Some(room) = rooms.open.get_mut(course) {
-            while !room.learned.is_empty() {
-                self.show_kept(room, course);
+            while let Some((notion, kept)) = room.kept.pop_front() {
+                self.show(room, course, notion, kept);
             }
-            // Un message coupé en route n'est pas gardé : il sera repris.
+            let spoiled = room.spoiled.take().map(broken);
+            if let Some(failure) = outcome.err().or(spoiled) {
+                self.fail(room, course, &failure);
+            }
             room.speech = Speech::default();
-            if let Err(failure) = outcome {
-                let now = clock::now();
-                self.report(course, &failure.detail, now);
-                let (text, retry_at) = said(&failure, now);
-                self.add(room, course, Content::Failure { text, retry_at });
-            }
-            room.lesson = None;
-            room.learner = None;
             room.turn = None;
             room.tell(Live::Turn { turn: None });
+            if let Err(e) = self.store.set_answering(course, false) {
+                tracing::error!("parcours {course} : {e}");
+            }
         }
         drop(rooms);
         self.quieter.notify_waiters();
     }
 
-    /// Dit au propriétaire ce qui n'a pas marché.
+    /// Dit à la personne que la réponse n'est pas venue, et au propriétaire pourquoi.
+    fn fail(&self, room: &mut Room, course: &str, failure: &Failure) {
+        let now = clock::now();
+        self.report(course, &failure.detail, now);
+        self.add(room, course, said(failure, now));
+        if let Some(e) = room.spoiled.take() {
+            // La page proposera quand même de réessayer : le dernier message est resté sans réponse.
+            tracing::error!("parcours {course} : l'échec ne s'écrit pas non plus : {e}");
+        }
+    }
+
     fn report(&self, course: &str, detail: &str, now: Instant) {
         tracing::warn!("parcours {course} : {detail}");
         let noted = self.store.lesson(course).and_then(|lesson| match lesson {
@@ -463,8 +525,9 @@ impl Classroom {
     }
 
     pub fn learn(&self, course: &str, title: &str, explanation: &str) -> store::Result<Result<Notion, Refused>> {
+        let mut rooms = self.rooms();
         let learned = self.store.learn(course, title, explanation, clock::now())?;
-        self.remember(course, &learned, Kept::New);
+        Self::keep(&mut rooms, course, &learned, Kept::New);
         Ok(learned)
     }
 
@@ -475,14 +538,15 @@ impl Classroom {
         title: Option<&str>,
         explanation: &str,
     ) -> store::Result<Result<Notion, Refused>> {
+        let mut rooms = self.rooms();
         let corrected = self.store.correct(course, rank, title, explanation, clock::now())?;
-        self.remember(course, &corrected, Kept::Corrected);
+        Self::keep(&mut rooms, course, &corrected, Kept::Corrected);
         Ok(corrected)
     }
 
-    fn remember(&self, course: &str, notion: &Result<Notion, Refused>, kept: Kept) {
-        if let (Ok(notion), Some(room)) = (notion, self.rooms().open.get_mut(course)) {
-            room.learned.push_back((notion.clone(), kept));
+    fn keep(rooms: &mut Rooms, course: &str, notion: &Result<Notion, Refused>, kept: Kept) {
+        if let (Ok(notion), Some(room)) = (notion, rooms.open.get_mut(course)) {
+            room.kept.push_back((notion.clone(), kept));
         }
     }
 
@@ -497,29 +561,31 @@ impl Classroom {
         let every = (self.rest.after / 10).clamp(Duration::from_millis(20), Duration::from_secs(60));
         loop {
             tokio::time::sleep(every).await;
-            let now = clock::now();
-            let ago = |time: Duration| now - i64::try_from(time.as_millis()).unwrap_or(i64::MAX);
-            match self.store.at_rest(ago(CACHED), ago(self.rest.after), self.rest.above) {
-                Ok(courses) => {
-                    for course in courses {
-                        let classroom = self.clone();
-                        let resting = course.clone();
-                        let summary = tokio::spawn(async move { classroom.summarize(&resting).await });
-                        self.rooms().enter(&course).summary = Some(summary.abort_handle());
-                        let _ = summary.await;
-                    }
-                }
-                Err(e) => tracing::error!("les parcours au repos ne se lisent pas : {e}"),
+            for course in self.at_rest() {
+                self.summarize(&course).await;
             }
         }
     }
 
+    fn at_rest(&self) -> Vec<String> {
+        let now = clock::now();
+        let ago = |time: Duration| now - i64::try_from(time.as_millis()).unwrap_or(i64::MAX);
+        let courses = self.store.at_rest(ago(CACHED), ago(self.rest.after), self.rest.above);
+        courses.unwrap_or_else(|e| {
+            tracing::error!("les parcours au repos ne se lisent pas : {e}");
+            Vec::new()
+        })
+    }
+
     async fn summarize(&self, course: &str) {
         let session = self.session(course);
-        // Un tour a repris entre-temps : il n'est plus au repos.
+        // Un tour a repris entre-temps, ou la liste a vieilli pendant le résumé d'avant : il n'est plus au repos.
         let Ok(_session) = session.try_lock() else { return };
+        if self.rooms().closing || !self.at_rest().iter().any(|resting| resting == course) {
+            return;
+        }
         // Noté d'abord : un résumé qui échoue ne se retente pas toutes les minutes.
-        if self.rooms().closing || self.store.set_rested(course, clock::now()).is_err() {
+        if self.store.set_rested(course, clock::now()).is_err() {
             return;
         }
         let Ok(Some(lesson)) = self.store.lesson(course) else { return };
@@ -538,22 +604,21 @@ impl Classroom {
 
     // La fin.
 
-    /// Ferme un parcours supprimé : ce que le tuteur y faisait s'arrête, ses pages se débranchent, sa session s'efface.
-    pub async fn close(&self, course: &str, session: Option<&str>) {
-        let held = {
-            let mut rooms = self.rooms();
-            let room = rooms.enter(course);
-            for work in [room.lesson.take(), room.summary.take()].into_iter().flatten() {
-                work.abort();
-            }
-            room.session.clone()
-        };
-        // Quand la session se libère, le Claude Code qui l'écrivait est mort : elle ne reviendra pas.
-        let _held = held.lock().await;
-        if let Some(session) = session {
-            self.tutor.forget(session);
-        }
-        self.rooms().open.remove(course);
+    /// Ferme un parcours supprimé : ses pages se débranchent, sa session s'efface. Une réponse ou un résumé en cours va à son
+    /// terme sans personne, pour que ce qu'il coûte soit compté ; la session attend cette fin pour disparaître.
+    pub fn close(self: &Arc<Self>, course: &str, session: Option<String>) {
+        let mut rooms = self.rooms();
+        let room = rooms.open.remove(course);
+        let Some(session) = session else { return };
+        let Some(Room { session: held, .. }) = room else { return self.tutor.forget(&session) };
+        rooms.erasing += 1;
+        let classroom = self.clone();
+        tokio::spawn(async move {
+            drop(held.lock().await);
+            classroom.tutor.forget(&session);
+            classroom.rooms().erasing -= 1;
+            classroom.quieter.notify_waiters();
+        });
     }
 
     /// N'accepte plus de tour, et attend la fin de ceux qui courent.
@@ -563,27 +628,14 @@ impl Classroom {
             let quieter = self.quieter.notified();
             tokio::pin!(quieter);
             quieter.as_mut().enable();
-            if self.rooms().open.values().all(|room| room.turn.is_none()) {
-                return;
+            {
+                let rooms = self.rooms();
+                if rooms.learners.is_empty() && rooms.erasing == 0 {
+                    return;
+                }
             }
             quieter.await;
         }
-    }
-}
-
-impl Rooms {
-    /// Un tour peut commencer dans ce parcours, pour cette personne.
-    fn available(&self, person: i64, course: &str) -> Result<(), Denied> {
-        if self.closing {
-            return Err(Denied::Closing);
-        }
-        if self.open.get(course).is_some_and(|room| room.turn.is_some()) {
-            return Err(Denied::Busy);
-        }
-        if self.open.values().filter(|room| room.learner == Some(person)).count() >= EACH {
-            return Err(Denied::Elsewhere);
-        }
-        Ok(())
     }
 }
 
@@ -615,26 +667,23 @@ fn broken(error: store::Error) -> Failure {
     Failure::broken(format!("la base : {error}"))
 }
 
-/// Ce qu'on dit à la personne d'un échec, et quand réessayer si on le sait.
-fn said(failure: &Failure, now: Instant) -> (String, Option<Instant>) {
-    match failure.cause {
-        Cause::AccountLimit(Some(until)) if until > now => {
-            let text = format!(
-                "Le tuteur a beaucoup travaillé : le compte Claude qui le fait parler a atteint sa limite. Il revient {}.",
-                clock::soon(until, now)
-            );
-            (text, Some(until))
-        }
-        Cause::AccountLimit(_) => {
-            ("Le compte Claude qui fait parler le tuteur a atteint sa limite. Réessaie dans un moment.".into(), None)
-        }
-        Cause::SignedOut => {
-            let text = "Le tuteur n'arrive plus à se connecter à Claude. Préviens la personne qui t'a donné accès au site : \
-                        c'est à elle d'y remédier.";
-            (text.into(), None)
-        }
-        Cause::Broken => ("Le tuteur n'a pas réussi à répondre.".into(), None),
-    }
+/// Ce qu'on dit à la personne d'un échec. L'heure du retour, quand on la sait, est à part : écrite dans la phrase, elle serait
+/// fausse le lendemain.
+fn said(failure: &Failure, now: Instant) -> Content {
+    let (text, retry_at) = match failure.cause {
+        Cause::AccountLimit(until) => (
+            "Le tuteur a beaucoup travaillé : le compte Claude qui le fait parler a atteint sa limite.",
+            until.filter(|until| *until > now),
+        ),
+        Cause::SignedOut => (
+            "Le tuteur n'arrive plus à se connecter à Claude. Préviens la personne qui t'a donné accès au site : c'est à elle \
+             d'y remédier.",
+            None,
+        ),
+        Cause::Refused => ("Le tuteur ne peut pas répondre à ça. Dis-le autrement, ou parle-lui d'autre chose.", None),
+        Cause::Broken => ("Le tuteur n'a pas réussi à répondre.", None),
+    };
+    Content::Failure { text: text.into(), retry_at }
 }
 
 #[cfg(test)]
@@ -643,19 +692,19 @@ mod tests {
 
     #[test]
     fn un_echec_se_dit_sans_jargon() {
-        let failure = |cause| Failure { cause, detail: "HTTP 429 rate_limit_error".into() };
         let now = clock::now();
-        for cause in
-            [Cause::AccountLimit(Some(now + 3_600_000)), Cause::AccountLimit(None), Cause::SignedOut, Cause::Broken]
-        {
-            let (text, _) = said(&failure(cause), now);
+        let hour = 3_600_000;
+        let say = |cause| match said(&Failure { cause, detail: "HTTP 429 rate_limit_error".into() }, now) {
+            Content::Failure { text, retry_at } => (text, retry_at),
+            other => panic!("{other:?}"),
+        };
+        for cause in [Cause::AccountLimit(None), Cause::SignedOut, Cause::Refused, Cause::Broken] {
+            let (text, retry_at) = say(cause);
             assert!(!text.contains("429") && !text.contains("jeton"), "{text}");
+            assert_eq!(retry_at, None);
         }
-        let (text, retry_at) = said(&failure(Cause::AccountLimit(Some(now + 3_600_000))), now);
-        assert!(text.contains("Il revient "), "{text}");
-        assert_eq!(retry_at, Some(now + 3_600_000));
-        // Une heure déjà passée ne se promet pas.
-        assert_eq!(said(&failure(Cause::AccountLimit(Some(now - 1))), now).1, None);
+        assert_eq!(say(Cause::AccountLimit(Some(now + hour))).1, Some(now + hour));
+        assert_eq!(say(Cause::AccountLimit(Some(now - 1))).1, None, "une heure passée ne se promet pas");
     }
 
     #[test]

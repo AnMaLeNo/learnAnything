@@ -12,6 +12,7 @@ mod id;
 mod identity;
 mod language;
 mod limits;
+mod markdown;
 mod server;
 mod speech;
 pub mod store;
@@ -65,6 +66,7 @@ pub async fn run(
     let tools = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.context("les outils du tuteur")?;
     let tutor = Tutor::new(config.claude, data.join(DESK), tools.local_addr()?.port())?;
     let classroom = Classroom::new(Arc::clone(&store), tutor, config.rest);
+    classroom.recover().context("les réponses interrompues")?;
     let tools = tokio::spawn(axum::serve(tools, tutor::tools::router(classroom.clone())).into_future());
     let rest = tokio::spawn(classroom.clone().rest());
 
@@ -72,7 +74,7 @@ pub async fn run(
     let app = App {
         store,
         classroom: classroom.clone(),
-        dictation: Dictation::new(config.gemini, data.join(RECORDINGS))?,
+        dictation: Arc::new(Dictation::new(config.gemini, data.join(RECORDINGS))?),
         identity: Identity::new(config.portier)?,
         closed: closed.clone(),
     };

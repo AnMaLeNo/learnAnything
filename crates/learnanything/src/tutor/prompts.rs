@@ -17,10 +17,10 @@ const LONGEST: usize = 2_000;
 pub enum Ask {
     /// Ouvrir le parcours.
     Opening,
-    /// Répondre à ce message.
-    Answer(String),
-    /// Reprendre une réponse coupée en route.
-    Resume,
+    /// Répondre à ce que la personne a écrit depuis sa dernière parole.
+    Answer(Vec<String>),
+    /// Reprendre une réponse coupée en route, dont la personne a déjà lu ceci.
+    Resume(String),
 }
 
 /// Son prompt système : les règles, puis ce qui est propre au parcours. Il change avec le parcours, jamais avec ce qui
@@ -40,7 +40,7 @@ pub fn message(ask: &Ask, news: &[Elsewhere], note: Option<&str>) -> String {
     let mut told = match ask {
         Ask::Opening => "La personne vient d'ouvrir ce parcours et attend ta première explication.".to_string(),
         Ask::Answer(_) => String::new(),
-        Ask::Resume => "Ta réponse a été coupée : reprends-la où elle s'est arrêtée.".to_string(),
+        Ask::Resume(read) => cut_off(read),
     };
     if !news.is_empty() {
         let when = if *ask == Ask::Opening { "déjà appris" } else { "appris, depuis ton dernier message," };
@@ -54,6 +54,10 @@ pub fn message(ask: &Ask, news: &[Elsewhere], note: Option<&str>) -> String {
     from_the_app(&told, ask)
 }
 
+fn cut_off(read: &str) -> String {
+    format!("Ta réponse a été coupée. Elle en a déjà lu ceci, écris la suite sans le redire :\n\n{read}")
+}
+
 /// Une notion qu'il a déclarée apprise, et dont on ne sait pas faire la fiche.
 pub fn unexplained(title: &str) -> String {
     format!(
@@ -63,7 +67,7 @@ pub fn unexplained(title: &str) -> String {
 }
 
 /// Le premier message d'une session neuve, dans un parcours déjà commencé : ce que l'ancienne savait.
-pub fn recovery(ask: &Ask, here: &[Notion], news: &[Elsewhere], recent: &[Entry]) -> String {
+pub fn recovery(ask: &Ask, here: &[Notion], news: &[Elsewhere], recent: &[Entry], note: Option<&str>) -> String {
     let mut told = "Tu reprends un parcours commencé, dont tu n'as plus la mémoire.".to_string();
     if !here.is_empty() {
         told.push_str("\n\nCe qu'elle a appris ici, dans l'ordre :");
@@ -78,8 +82,10 @@ pub fn recovery(ask: &Ask, here: &[Notion], news: &[Elsewhere], recent: &[Entry]
     if !said.is_empty() {
         let _ = write!(told, "\n\nLa fin de votre discussion :\n\n{}", said.join("\n\n"));
     }
-    if *ask == Ask::Resume {
-        told.push_str("\n\nTa dernière réponse a été coupée : reprends où elle s'est arrêtée.");
+    let cut = if let Ask::Resume(read) = ask { Some(cut_off(read)) } else { None };
+    for more in [cut.as_deref(), note].into_iter().flatten() {
+        separate(&mut told);
+        told.push_str(more);
     }
     from_the_app(&told, ask)
 }
@@ -87,9 +93,9 @@ pub fn recovery(ask: &Ask, here: &[Notion], news: &[Elsewhere], recent: &[Entry]
 fn from_the_app(told: &str, ask: &Ask) -> String {
     let note = if told.is_empty() { String::new() } else { format!("<appli>\n{told}\n</appli>") };
     match ask {
-        Ask::Answer(text) if note.is_empty() => text.clone(),
-        Ask::Answer(text) => format!("{note}\n\n{text}"),
-        Ask::Opening | Ask::Resume => note,
+        Ask::Answer(said) if note.is_empty() => said.join("\n\n"),
+        Ask::Answer(said) => format!("{note}\n\n{}", said.join("\n\n")),
+        Ask::Opening | Ask::Resume(_) => note,
     }
 }
 
@@ -156,21 +162,25 @@ mod tests {
         assert!(SUMMARY.contains("`relire_notion`"));
     }
 
+    fn answer(text: &str) -> Ask {
+        Ask::Answer(vec![text.into()])
+    }
+
     #[test]
     fn un_message_ordinaire_arrive_tel_quel() {
-        assert_eq!(message(&Ask::Answer("5 + 5 = 10".into()), &[], None), "5 + 5 = 10");
+        assert_eq!(message(&answer("5 + 5 = 10"), &[], None), "5 + 5 = 10");
     }
 
     #[test]
     fn ce_qui_s_apprend_ailleurs_accompagne_le_message() {
         assert_eq!(
-            message(&Ask::Answer("oui".into()), &statistics(), None),
+            message(&answer("oui"), &statistics(), None),
             "<appli>\nElle a appris, depuis ton dernier message, dans ses autres parcours :\n\
              - « Statistiques » : Moyenne ; Médiane\n</appli>\n\noui"
         );
         let opening = message(&Ask::Opening, &statistics(), None);
         assert!(opening.contains("vient d'ouvrir ce parcours") && opening.contains("déjà appris dans ses autres"));
-        let noted = message(&Ask::Answer("oui".into()), &[], Some("Une note."));
+        let noted = message(&answer("oui"), &[], Some("Une note."));
         assert_eq!(noted, "<appli>\nUne note.\n</appli>\n\noui");
     }
 
@@ -183,8 +193,8 @@ mod tests {
             entry(Content::Tutor { text: "Combien font 2 + 3 ?".into() }),
             entry(Content::Failure { text: "Le tuteur n'a pas pu répondre.".into(), retry_at: None }),
         ];
-        let text = recovery(&Ask::Answer("5".into()), &[notion], &statistics(), &recent);
-        for part in ["1. Addition", "« Statistiques »", "[Toi]\nCombien font 2 + 3 ?"] {
+        let text = recovery(&answer("5"), &[notion], &statistics(), &recent, Some("Une note."));
+        for part in ["1. Addition", "« Statistiques »", "[Toi]\nCombien font 2 + 3 ?", "Une note."] {
             assert!(text.contains(part), "{part} manque dans :\n{text}");
         }
         assert!(!text.contains("pas pu répondre"));

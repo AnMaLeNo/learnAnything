@@ -24,9 +24,10 @@ impl FromRequestParts<Arc<App>> for Learner {
     type Rejection = No;
 
     async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, No> {
-        let cookie = parts.headers.get(header::COOKIE).and_then(|cookie| cookie.to_str().ok()).unwrap_or_default();
+        // Un autre site du même domaine a pu poser un cookie accentué à côté du nôtre : il ne doit pas le rendre illisible.
+        let cookie = parts.headers.get(header::COOKIE).map(|cookie| String::from_utf8_lossy(cookie.as_bytes()));
         // Jamais de personne par défaut : une appli réglée par erreur sur « ouverte à tous » chez portier arrive ici.
-        let Some(who) = app.identity.who(cookie).await? else {
+        let Some(who) = app.identity.who(cookie.as_deref().unwrap_or_default()).await? else {
             let message = "Tu n'es plus connecté. Recharge la page pour te reconnecter.";
             return Err(No::new(StatusCode::UNAUTHORIZED, Reason::SignedOut, message));
         };

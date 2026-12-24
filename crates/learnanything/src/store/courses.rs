@@ -151,10 +151,30 @@ impl Store {
             .optional()
     }
 
-    /// Le tuteur ouvre une session sous ce nom. Noté avant qu'elle existe : supprimer le parcours saura l'effacer.
-    pub fn open_session(&self, course: &str, session: &str) -> Result<()> {
-        self.db().execute("UPDATE courses SET session = ? WHERE id = ?", [session, course])?;
+    /// Le tuteur ouvre une session sous ce nom. Noté avant qu'elle existe : supprimer le parcours saura l'effacer. Faux si le
+    /// parcours n'est plus là.
+    pub fn open_session(&self, course: &str, session: &str) -> Result<bool> {
+        let changed = self.db().execute("UPDATE courses SET session = ? WHERE id = ?", [session, course])?;
+        Ok(changed > 0)
+    }
+
+    /// Le tuteur ne reprendra plus sa session.
+    pub fn leave_session(&self, course: &str) -> Result<()> {
+        self.db().execute("UPDATE courses SET session = NULL, context = 0 WHERE id = ?", [course])?;
         Ok(())
+    }
+
+    /// Le tuteur se met à répondre, ou a fini.
+    pub fn set_answering(&self, course: &str, answering: bool) -> Result<()> {
+        self.db().execute("UPDATE courses SET answering = ? WHERE id = ?", params![answering, course])?;
+        Ok(())
+    }
+
+    /// Les parcours où le tuteur répondait quand le programme s'est arrêté.
+    pub fn interrupted(&self) -> Result<Vec<String>> {
+        let db = self.db();
+        let mut courses = db.prepare("SELECT id FROM courses WHERE answering")?;
+        courses.query_map([], |row| row.get(0))?.collect()
     }
 
     /// Le tuteur a répondu. Il a entendu parler des notions des autres parcours jusqu'à `told`, et a lu `note`.

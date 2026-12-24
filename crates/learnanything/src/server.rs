@@ -34,7 +34,7 @@ const POLICY: &str = "default-src 'self'; img-src 'self' data:; style-src 'self'
 pub struct App {
     pub store: Arc<Store>,
     pub classroom: Arc<Classroom>,
-    pub dictation: Dictation,
+    pub dictation: Arc<Dictation>,
     pub identity: Identity,
     /// Vrai quand le programme s'arrête : les flux se ferment.
     pub closed: watch::Receiver<bool>,

@@ -80,7 +80,7 @@ pub async fn edit(
 
 pub async fn remove(State(app): Shared, Learner(person): Learner, Path(id): Path<String>) -> Answer<StatusCode> {
     let removed = app.store.remove_course(person.id, &id)?.ok_or_else(No::no_course)?;
-    app.classroom.close(&id, removed.session.as_deref()).await;
+    app.classroom.close(&id, removed.session);
     app.dictation.erase(&removed.recordings);
     Ok(StatusCode::NO_CONTENT)
 }

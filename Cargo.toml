@@ -19,7 +19,7 @@ futures-util = { version = "0.3", default-features = false }
 jiff = { version = "1", features = ["tzdb-bundle-always"] }
 minreq = "3"
 rand = "0.10"
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 rmcp = { version = "3.17", default-features = false }
 rusqlite = { version = "0.44", features = ["bundled"] }
 rust-embed = { version = "8", features = ["mime-guess", "interpolate-folder-path"] }
@@ -33,7 +33,6 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
 ts-rs = "12"
-unicode-normalization = "0.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

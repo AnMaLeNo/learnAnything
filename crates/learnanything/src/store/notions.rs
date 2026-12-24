@@ -76,6 +76,10 @@ impl Store {
         db.query_row(&format!("SELECT {COLUMNS} WHERE id = ?"), [before.id], notion).map(Ok)
     }
 
+    pub fn has_notion(&self, course: &str, title: &str) -> Result<bool> {
+        Ok(self.notions_of(course)?.iter().any(|known| titles::same(&known.title, title)))
+    }
+
     /// Les notions d'un parcours, dans l'ordre où elles ont été apprises.
     pub fn notions_of(&self, course: &str) -> Result<Vec<Notion>> {
         let db = self.db();

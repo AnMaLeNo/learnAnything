@@ -35,7 +35,9 @@ CREATE TABLE courses (
     -- La dernière notion d'un autre parcours dont le tuteur a entendu parler.
     told       INTEGER NOT NULL DEFAULT 0,
     -- Ce que l'appli a à lui dire avec le prochain message.
-    note       TEXT
+    note       TEXT,
+    -- Il est en train de répondre. Encore vrai au démarrage : la réponse a été emportée avec le programme.
+    answering  INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX courses_of ON courses (person);
 
@@ -63,6 +65,8 @@ CREATE TABLE entries (
     UNIQUE (course, key)
 ) STRICT;
 CREATE INDEX entries_of ON entries (course, id);
+-- Sans lui, supprimer un parcours relirait toute la discussion pour chacune de ses notions.
+CREATE INDEX entries_about ON entries (notion) WHERE notion IS NOT NULL;
 
 -- Ce que chacun a dépensé. Ne tient pas au parcours : le supprimer ne rend rien.
 CREATE TABLE expenses (
@@ -81,12 +85,12 @@ CREATE TABLE dictations (
     id        INTEGER PRIMARY KEY,
     course    TEXT NOT NULL REFERENCES courses (id) ON DELETE CASCADE,
     at        INTEGER NOT NULL,
-    recording TEXT,             -- le fichier, sous dictees/ ; NULL : il n'a pas pu être écrit
+    recording TEXT NOT NULL,    -- le fichier, sous dictees/
     mime      TEXT NOT NULL,
     bytes     INTEGER NOT NULL,
     measured  REAL,             -- la durée d'après la page, en secondes
     heard     REAL,             -- la durée d'après Gemini, en secondes
-    waited    REAL NOT NULL,    -- l'attente de sa réponse, en secondes
+    waited    REAL,             -- l'attente de sa réponse, en secondes ; NULL : elle n'est jamais venue
     request   TEXT NOT NULL,    -- ce qui lui a été demandé, sans la voix (JSON)
     response  TEXT,             -- sa réponse entière (JSON)
     text      TEXT,

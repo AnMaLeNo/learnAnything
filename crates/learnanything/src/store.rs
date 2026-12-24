@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::Connection;
 
-pub use accounts::{DictationRecord, Expense, Spent};
+pub use accounts::{Expense, Spent, Transcribed, Voice};
 pub use courses::{Draft, Lesson, Removed};
 pub use notions::{Elsewhere, Refused};
 pub use people::Person;

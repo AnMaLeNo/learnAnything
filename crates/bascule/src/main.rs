@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
 use learnanything::api::{Content, Language, Limits, Notion, OwnLimits};
-use learnanything::store::{DictationRecord, Draft, Expense, Store};
+use learnanything::store::{Draft, Expense, Store, Transcribed, Voice};
 use learnanything::{DATABASE, RECORDINGS};
 
 use old::{Course, Old, Said};
@@ -54,8 +54,8 @@ fn migrate(data: &Path, claude: &Path, new_data: &Path, new_claude: &Path, desk:
         let id = store.arrive(&person.email, person.proprietaire, arrived)?.id;
         store.set_own_limits(id, OwnLimits { tutor: person.limite, dictation: person.limite_dictee })?;
         // Sa dernière visite connue est sa dernière dépense.
-        if let Some(last) = old.expenses.iter().filter(|e| e.personne == *key).map(|e| old::instant(&e.le)).last() {
-            store.arrive(&person.email, person.proprietaire, last?)?;
+        if let Some(last) = old.expenses.iter().rfind(|e| e.personne == *key) {
+            store.arrive(&person.email, person.proprietaire, old::instant(&last.le)?)?;
         }
         people.insert(key.as_str(), id);
     }
@@ -99,31 +99,32 @@ fn migrate(data: &Path, claude: &Path, new_data: &Path, new_claude: &Path, desk:
 
     let mut voices = 0;
     for dictation in &old.dictations {
-        // Une dictée d'un parcours qui n'existe plus n'a plus où aller.
-        let Some(course) = courses.get(dictation.parcours.as_str()) else { continue };
-        if let Some(name) = &dictation.audio {
-            let copy = new_data.join(RECORDINGS).join(name);
-            fs::create_dir_all(copy.parent().context("le mois d'une voix")?)?;
-            fs::copy(data.join("dictees").join(name), copy).with_context(|| format!("la voix {name}"))?;
-            voices += 1;
-        }
-        store.keep_dictation(&DictationRecord {
+        // Une dictée d'un parcours qui n'existe plus n'a plus où aller, ni celle dont la voix n'a pas été gardée.
+        let (Some(course), Some(name)) = (courses.get(dictation.parcours.as_str()), &dictation.audio) else { continue };
+        let copy = new_data.join(RECORDINGS).join(name);
+        fs::create_dir_all(copy.parent().context("le mois d'une voix")?)?;
+        fs::copy(data.join("dictees").join(name), copy).with_context(|| format!("la voix {name}"))?;
+        voices += 1;
+        let id = store.begin_dictation(&Voice {
             course: course.clone(),
             at: old::instant(&dictation.le)?,
-            recording: dictation.audio.clone(),
+            recording: name.clone(),
             mime: dictation.genre.clone(),
             bytes: dictation.octets,
             measured: dictation.duree_navigateur,
-            heard: dictation.secondes,
-            waited: dictation.delai,
             request: dictation.demande.to_string(),
+        })?;
+        let done = Transcribed {
+            waited: dictation.delai,
+            heard: dictation.secondes,
             response: dictation.reponse.as_ref().map(ToString::to_string),
             text: dictation.texte.clone(),
             invented: dictation.invente,
             error: dictation.erreur.clone(),
-        })?;
+        };
+        store.end_dictation(id, &done)?;
     }
-    told.push(format!("{} dictées, {voices} voix", old.dictations.len()));
+    told.push(format!("{voices} dictées sur {}, avec leur voix", old.dictations.len()));
     Ok(told.join("\n"))
 }
 

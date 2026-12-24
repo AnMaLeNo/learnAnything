@@ -16,21 +16,19 @@ pub struct Person {
     pub id: i64,
     pub email: String,
     pub owner: bool,
-    pub arrived_at: Instant,
-    pub seen_at: Instant,
+    seen_at: Instant,
     pub limits: OwnLimits,
 }
 
-const COLUMNS: &str = "id, email, owner, arrived_at, seen_at, tutor_limit, dictation_limit";
+const COLUMNS: &str = "id, email, owner, seen_at, tutor_limit, dictation_limit";
 
 fn person(row: &Row) -> Result<Person> {
     Ok(Person {
         id: row.get(0)?,
         email: row.get(1)?,
         owner: row.get(2)?,
-        arrived_at: row.get(3)?,
-        seen_at: row.get(4)?,
-        limits: OwnLimits { tutor: row.get(5)?, dictation: row.get(6)? },
+        seen_at: row.get(3)?,
+        limits: OwnLimits { tutor: row.get(4)?, dictation: row.get(5)? },
     })
 }
 
@@ -51,12 +49,6 @@ impl Store {
             params![email, owner, now],
         )?;
         find()
-    }
-
-    pub fn people(&self) -> Result<Vec<Person>> {
-        let db = self.db();
-        let mut people = db.prepare(&format!("SELECT {COLUMNS} FROM people ORDER BY owner DESC, arrived_at"))?;
-        people.query_map([], person)?.collect()
     }
 
     /// Les limites de tout le monde.
