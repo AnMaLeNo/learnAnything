@@ -1,6 +1,5 @@
-__pycache__/
-donnees/
+/target
+/donnees
+/web/dist
+/web/node_modules
 .env
-target/
-node_modules/
-front/dist/
