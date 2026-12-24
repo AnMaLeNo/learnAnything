@@ -1,0 +1,25 @@
+[package]
+name = "sandbox"
+description = "Un monde à part où faire tourner learnAnything : de quoi l'essayer de bout en bout, et en montrer une démonstration"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+base64.workspace = true
+jiff.workspace = true
+learnanything.workspace = true
+minreq.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

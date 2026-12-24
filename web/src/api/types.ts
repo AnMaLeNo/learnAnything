@@ -160,7 +160,7 @@ dictation: number, };
 /**
  * Ce que reçoit une page qui a un parcours ouvert.
  */
-export type Live = { "type": "opened", page: Page, turn: Turn | null, } | { "type": "entry", entry: Entry, } | { "type": "turn", turn: Turn | null, } | { "type": "text", text: string, } | { "type": "notion", notion: Notion, } | { "type": "dropped", entry: number, };
+export type Live = { "type": "opened", page: Page, follows: boolean, turn: Turn | null, } | { "type": "entry", entry: Entry, } | { "type": "turn", turn: Turn | null, } | { "type": "text", text: string, } | { "type": "notion", notion: Notion, } | { "type": "dropped", entry: number, };
 
 /**
  * La personne connectée.

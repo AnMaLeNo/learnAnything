@@ -158,6 +158,9 @@ Des dollars de tuteur, des minutes de dictée, remis à zéro le 1er à l'heure 
 tuteur, on relit tout mais on n'écrit plus ; à celle de dictée, on écrit au clavier. La réponse en cours va toujours au bout.
 Supprimer un parcours ne rend rien de ce qu'il a coûté.
 
+Ce qu'une réponse ou une dictée coûte ne se sait qu'à la fin. Pour que cent demandes lancées d'un coup ne passent pas toutes sous
+la limite, une même personne a au plus deux réponses en cours, tous parcours confondus, et une dictée.
+
 ## Les données
 
 Sous `<données>/` : `learnanything.db` (tout, sauf les voix ; le schéma est dans `store/schema.sql`) et
