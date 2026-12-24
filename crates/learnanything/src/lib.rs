@@ -47,6 +47,11 @@ const LAST_WORDS: Duration = Duration::from_secs(100);
 /// Puis aux pages, pour finir de recevoir.
 const FAREWELL: Duration = Duration::from_secs(3);
 
+/// Un identifiant pour un nouveau parcours : son adresse dans la page.
+pub fn new_course_id() -> String {
+    id::short()
+}
+
 /// Sert l'appli sur cette écoute, jusqu'à ce que `stop` arrive : les réponses en cours vont alors au bout.
 pub async fn run(
     config: Config,

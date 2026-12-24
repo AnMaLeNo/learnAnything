@@ -1,0 +1,9 @@
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!xtask
+!tuteur
+!web
+web/node_modules
+web/dist

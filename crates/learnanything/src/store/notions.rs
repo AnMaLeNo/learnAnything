@@ -15,6 +15,14 @@ pub enum Refused {
     Unknown,
 }
 
+/// Ce que la personne a appris dans un autre de ses parcours.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Elsewhere {
+    /// Le nom du parcours.
+    pub course: String,
+    pub titles: Vec<String>,
+}
+
 const COLUMNS: &str = "id, course, rank, title, learned_at FROM notions";
 
 fn notion(row: &Row) -> Result<Notion> {
@@ -102,9 +110,8 @@ impl Store {
         self.db().query_row(read, params![course, rank], |row| Ok((row.get(0)?, row.get(1)?))).optional()
     }
 
-    /// Ce que la personne a appris dans ses autres parcours depuis la notion `after` : pour chaque parcours, son nom et les
-    /// titres. Avec le numéro de la dernière.
-    pub fn learned_elsewhere(&self, course: &str, after: i64) -> Result<(Vec<(String, Vec<String>)>, i64)> {
+    /// Ce que la personne a appris dans ses autres parcours depuis la notion `after`, et le numéro de la dernière.
+    pub fn learned_elsewhere(&self, course: &str, after: i64) -> Result<(Vec<Elsewhere>, i64)> {
         let db = self.db();
         let mut learned = db.prepare_cached(
             "SELECT c.id, c.name, n.title, n.id FROM notions n JOIN courses c ON c.id = n.course
@@ -112,15 +119,15 @@ impl Store {
              ORDER BY c.created_at, c.id, n.rank",
         )?;
         let mut rows = learned.query(params![course, after])?;
-        let (mut courses, mut current, mut last) = (Vec::<(String, Vec<String>)>::new(), String::new(), after);
+        let (mut courses, mut current, mut last) = (Vec::<Elsewhere>::new(), String::new(), after);
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
             if id != current {
-                courses.push((row.get(1)?, Vec::new()));
+                courses.push(Elsewhere { course: row.get(1)?, titles: Vec::new() });
                 current = id;
             }
-            if let Some((_, titles)) = courses.last_mut() {
-                titles.push(row.get(2)?);
+            if let Some(course) = courses.last_mut() {
+                course.titles.push(row.get(2)?);
             }
             last = last.max(row.get(3)?);
         }

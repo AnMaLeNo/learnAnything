@@ -62,11 +62,12 @@ fn les_notions_d_ailleurs_sont_celles_de_ses_autres_parcours() {
     let first = scene.learn("chimie", "Atome");
     scene.learn("piano", "Gamme");
     let elsewhere = |after| scene.store.learned_elsewhere("maths", after).unwrap();
-    assert_eq!(elsewhere(0), (vec![("chimie".into(), vec!["Atome".into()])], first.id));
+    let chemistry = |title: &str| vec![Elsewhere { course: "chimie".into(), titles: vec![title.into()] }];
+    assert_eq!(elsewhere(0), (chemistry("Atome"), first.id));
     // Ce que le tuteur sait déjà ne lui est pas redit.
     assert_eq!(elsewhere(first.id), (vec![], first.id));
     let second = scene.learn("chimie", "Molécule");
-    assert_eq!(elsewhere(first.id), (vec![("chimie".into(), vec!["Molécule".into()])], second.id));
+    assert_eq!(elsewhere(first.id), (chemistry("Molécule"), second.id));
 }
 
 #[test]

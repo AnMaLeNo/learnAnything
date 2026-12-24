@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 use crate::api::{Content, Entry, Notion};
-use crate::store::Lesson;
+use crate::store::{Elsewhere, Lesson};
 
 const RULES: &str = include_str!("../../../../tuteur/REGLES.md");
 /// La consigne suivie quand sa session est résumée.
@@ -23,9 +23,6 @@ pub enum Ask {
     Resume,
 }
 
-/// Ce que la personne a appris ailleurs : pour chaque parcours, son nom et les titres.
-pub type Elsewhere = [(String, Vec<String>)];
-
 /// Son prompt système : les règles, puis ce qui est propre au parcours. Il change avec le parcours, jamais avec ce qui
 /// s'apprend : il est en tête de la session, et le changer la ferait réécrire en entier au prix fort.
 pub fn system(lesson: &Lesson) -> String {
@@ -39,7 +36,7 @@ pub fn system(lesson: &Lesson) -> String {
 }
 
 /// Un message, avec ce que l'appli a à dire : ce qu'elle a appris dans ses autres parcours depuis le précédent, une note.
-pub fn message(ask: &Ask, news: &Elsewhere, note: Option<&str>) -> String {
+pub fn message(ask: &Ask, news: &[Elsewhere], note: Option<&str>) -> String {
     let mut told = match ask {
         Ask::Opening => "La personne vient d'ouvrir ce parcours et attend ta première explication.".to_string(),
         Ask::Answer(_) => String::new(),
@@ -66,7 +63,7 @@ pub fn unexplained(title: &str) -> String {
 }
 
 /// Le premier message d'une session neuve, dans un parcours déjà commencé : ce que l'ancienne savait.
-pub fn recovery(ask: &Ask, here: &[Notion], news: &Elsewhere, recent: &[Entry]) -> String {
+pub fn recovery(ask: &Ask, here: &[Notion], news: &[Elsewhere], recent: &[Entry]) -> String {
     let mut told = "Tu reprends un parcours commencé, dont tu n'as plus la mémoire.".to_string();
     if !here.is_empty() {
         told.push_str("\n\nCe qu'elle a appris ici, dans l'ordre :");
@@ -102,8 +99,9 @@ fn separate(text: &mut String) {
     }
 }
 
-pub fn elsewhere(courses: &Elsewhere) -> String {
-    courses.iter().map(|(name, titles)| format!("- « {name} » : {}", titles.join(" ; "))).collect::<Vec<_>>().join("\n")
+pub fn elsewhere(courses: &[Elsewhere]) -> String {
+    let line = |Elsewhere { course, titles }: &Elsewhere| format!("- « {course} » : {}", titles.join(" ; "));
+    courses.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
 fn spoken(entry: &Entry) -> Option<String> {
@@ -137,8 +135,8 @@ mod tests {
         }
     }
 
-    fn statistics() -> Vec<(String, Vec<String>)> {
-        vec![("Statistiques".into(), vec!["Moyenne".into(), "Médiane".into()])]
+    fn statistics() -> Vec<Elsewhere> {
+        vec![Elsewhere { course: "Statistiques".into(), titles: vec!["Moyenne".into(), "Médiane".into()] }]
     }
 
     #[test]

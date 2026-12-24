@@ -17,7 +17,7 @@ use rusqlite::Connection;
 
 pub use accounts::{DictationRecord, Expense, Spent};
 pub use courses::{Draft, Lesson, Removed};
-pub use notions::Refused;
+pub use notions::{Elsewhere, Refused};
 pub use people::Person;
 
 pub type Error = rusqlite::Error;

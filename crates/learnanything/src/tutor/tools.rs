@@ -20,7 +20,7 @@ use serde::Deserialize;
 use super::prompts;
 use crate::api::Notion;
 use crate::classroom::Classroom;
-use crate::store::{self, Refused};
+use crate::store::{self, Elsewhere, Refused};
 use crate::titles::tidy;
 
 /// Le nom du serveur, tel que Claude Code préfixe ses outils : `mcp__cours__creer_notion`.
@@ -194,7 +194,7 @@ fn checked_explanation(explanation: &str) -> Result<&str, String> {
     Ok(explanation)
 }
 
-fn list(here: &[Notion], others: &prompts::Elsewhere) -> String {
+fn list(here: &[Notion], others: &[Elsewhere]) -> String {
     let mut text = match here.len() {
         0 => "Elle n'a encore rien appris ici.".to_string(),
         count => format!("Apprises ici ({count}), dans l'ordre :"),
