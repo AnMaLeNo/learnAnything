@@ -46,7 +46,7 @@ pub struct Rule {
     /// Un morceau de ce que la personne a écrit, sans regarder la casse ; ce qui vient de l'appli n'en est pas. Absent :
     /// n'importe quel message.
     pub message: Option<String>,
-    /// Pas deux fois de suite pour le même message : une panne qui se répare quand on réessaie.
+    /// Pas deux fois de suite pour ce que la personne a écrit : une panne qui se répare quand on réessaie.
     pub once: bool,
     /// Un morceau de ses consignes : l'objectif d'un parcours, par exemple. Absent : n'importe lesquelles.
     pub prompt: Option<String>,
@@ -57,6 +57,8 @@ pub struct Rule {
     pub context: Option<u64>,
     /// Ce que coûte ce tour, en dollars.
     pub cost: Option<f64>,
+    /// À la place de tout : ces lignes, telles quelles. Une version de Claude Code qu'on n'a pas encore vue.
+    pub raw: Vec<Value>,
     /// Des outils annoncés en plus de ceux du serveur MCP.
     pub extra_tools: Vec<String>,
     /// Son serveur MCP ne répond pas.
@@ -71,6 +73,10 @@ pub enum Step {
     Say(String),
     /// Le début d'un message : rien ne dit encore qu'il est fini.
     Begin(String),
+    /// Un message arrivé d'un bloc : il remplace ce que `Begin` a commencé, dont il n'est pas la suite.
+    Whole(String),
+    /// La liaison a coupé : Claude Code oublie ce qui s'écrivait, et refait sa demande depuis le début.
+    Again,
     /// Un outil de son serveur MCP.
     Call {
         tool: String,
@@ -84,11 +90,13 @@ pub enum Step {
     // Ce qui suit met fin au tour.
     /// Le processus meurt sans `result`, avec ces mots sur sa sortie d'erreur.
     Crash(String),
-    /// L'API de Claude refuse : `500`, `529`…
+    /// L'API de Claude répond par une erreur : `400`, `529`…
     ApiError {
         status: u16,
         text: String,
     },
+    /// Claude ne veut pas répondre à ce que contient la session.
+    Declined,
     /// Le compte n'a plus de quoi répondre jusqu'à cet instant, en secondes Unix.
     UsageLimit {
         resets_at: i64,

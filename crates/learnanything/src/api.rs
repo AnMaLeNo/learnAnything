@@ -67,7 +67,7 @@ pub struct TutorAllowance {
 #[ts(export_to = "types.ts")]
 pub struct DictationAllowance {
     pub state: DictationState,
-    /// Quand Gemini acceptera de nouveau, pour `paused`.
+    /// Quand elle pourra dicter de nouveau, pour `paused`.
     pub back_at: Option<Instant>,
     /// Les minutes dictées ce mois-ci.
     pub minutes: f64,
@@ -82,7 +82,7 @@ pub enum DictationState {
     Ready,
     /// Elle a dicté toutes ses minutes du mois.
     Exhausted,
-    /// Gemini n'accepte plus rien jusqu'à `backAt`.
+    /// Jusqu'à `backAt` : Gemini n'accepte plus rien de personne, ou elle a dicté bien trop de fois en un jour.
     Paused,
     /// Pas de dictée sur ce serveur : la page n'en parle pas.
     Off,

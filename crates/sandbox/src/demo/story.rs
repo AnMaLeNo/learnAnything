@@ -8,9 +8,9 @@
 //! --- elle                      ce que la personne répond
 //! --- retour                    ce que le tuteur en dit, avant de reprendre la notion
 //! --- autrement                 la même notion sous un autre angle, qui a sa question aussi
-//! --- appris                    la notion est comprise : ce que le tuteur en dit
-//! --- aussi Multiplication      une notion qu'elle connaissait, et son explication
-//! --- corrige Moyenne           la nouvelle explication d'une notion apprise plus tôt
+//! --- appris                    la notion est comprise : ce que le tuteur en dit, en tête du message suivant
+//! --- aussi Multiplication      une notion qu'elle connaissait, et son explication, enregistrée par un outil
+//! --- corrige Moyenne           la nouvelle explication d'une notion apprise plus tôt, par un outil aussi
 //! --- juste                     dans une notion à venir : ce que le faux tuteur dira d'une réponse
 //! ```
 //!
@@ -22,7 +22,7 @@ use jiff::{Span, ToSpan, ZonedDateTime};
 use learnanything::api::{Content, Instant, Language};
 use learnanything::store::{Draft, Expense, Store};
 
-use crate::claude_code::teaching::{Again, Lesson, Teaching, Words, section};
+use crate::claude_code::teaching::{Again, Lesson, Teaching, Words, declared, section};
 
 pub struct Story {
     pub draft: Draft,
@@ -37,8 +37,10 @@ enum Beat {
     Sitting(String),
     Learner(String),
     Tutor(String),
-    /// Une notion apprise, et sa fiche.
-    Learned(String, String),
+    /// Une notion que le tuteur vient de déclarer apprise dans son message, et sa fiche.
+    Declared(String, String),
+    /// Une notion qu'il a enregistrée, ou corrigée, par un outil : la discussion le montre.
+    Created(String, String),
     Corrected(String, String),
 }
 
@@ -102,17 +104,19 @@ impl Story {
         let first = parts.iter().position(|part| part.mark == "notion").expect("au moins une notion");
         let opening = parts.drain(..first).map(|part| Beat::Sitting(part.about));
         story.past.extend(opening);
+        // Ce que le tuteur a à dire avant la prochaine notion, dans le même message.
+        let mut before = String::new();
         while !parts.is_empty() {
             let end = parts.iter().skip(1).position(|part| part.mark == "notion").map_or(parts.len(), |next| next + 1);
             let notion: Vec<Part> = parts.drain(..end).collect();
             if notion.iter().any(|part| part.mark == "juste") {
                 story.teaching.lessons.push(to_come(&notion));
             } else {
-                story.past.extend(learned(&notion));
+                learned(&notion, &mut before, &mut story.past);
             }
         }
         if let (Some(waiting), false) = (story.teaching.lessons.first(), story.past.is_empty()) {
-            story.past.push(Beat::Tutor(waiting.message()));
+            story.past.push(Beat::Tutor(after(&mut before, &waiting.message())));
         }
         story
     }
@@ -145,7 +149,10 @@ impl Story {
                     read += length(text);
                     store.add_entry(course, Content::Tutor { text: text.clone() }, at).unwrap();
                 }
-                Beat::Learned(title, card) => {
+                Beat::Declared(title, card) => {
+                    store.learn(course, title, card, at).unwrap().expect("une notion neuve");
+                }
+                Beat::Created(title, card) => {
                     let notion = store.learn(course, title, card, at).unwrap().expect("une notion neuve");
                     let entry = Content::Learned { notion: notion.id, title: notion.title };
                     store.add_entry(course, entry, at).unwrap();
@@ -163,33 +170,39 @@ impl Story {
     }
 }
 
+/// Ce message, précédé de ce que le tuteur avait à dire avant.
+fn after(before: &mut String, message: &str) -> String {
+    format!("{}\n\n{message}", std::mem::take(before)).trim().to_owned()
+}
+
 /// Une notion déjà apprise : la suite des échanges.
-fn learned(notion: &[Part]) -> Vec<Beat> {
+fn learned(notion: &[Part], before: &mut String, beats: &mut Vec<Beat>) {
     let title = &notion[0].about;
     let mut explanation = notion[0].text.as_str();
     let mut card = explanation.to_owned();
-    let mut before = "";
-    let mut beats = Vec::new();
     for Part { mark, about, text } in &notion[1..] {
         match mark.as_str() {
-            "question" => {
-                let message = format!("{before}\n\n{}", section(title, explanation, text));
-                beats.push(Beat::Tutor(message.trim().into()));
-            }
+            "question" => beats.push(Beat::Tutor(after(before, &section(title, explanation, text)))),
             "elle" => beats.push(Beat::Learner(text.clone())),
-            "retour" => before = text,
+            "retour" => before.clone_from(text),
             "autrement" => {
                 explanation = text;
                 card = format!("{card}\n\n{text}");
             }
-            "appris" => beats.extend([Beat::Tutor(text.clone()), Beat::Learned(title.clone(), card.clone())]),
-            "aussi" => beats.push(Beat::Learned(about.clone(), text.clone())),
+            "appris" => {
+                *before = format!("{text}\n\n{}", declared(title));
+                beats.push(Beat::Declared(title.clone(), card.clone()));
+            }
+            // Un outil coupe la réponse : ce qui précède est déjà un message.
+            "aussi" => {
+                beats.push(Beat::Tutor(after(before, "")));
+                beats.push(Beat::Created(about.clone(), text.clone()));
+            }
             "corrige" => beats.push(Beat::Corrected(about.clone(), text.clone())),
             "séance" => beats.push(Beat::Sitting(about.clone())),
             unknown => panic!("« {title} » : que veut dire « {unknown} » ?"),
         }
     }
-    beats
 }
 
 /// Une notion que le faux tuteur enseignera.
@@ -263,7 +276,7 @@ mod tests {
             .past
             .iter()
             .filter_map(|beat| match beat {
-                Beat::Learned(title, _) => Some(title.as_str()),
+                Beat::Declared(title, _) | Beat::Created(title, _) => Some(title.as_str()),
                 _ => None,
             })
             .collect();

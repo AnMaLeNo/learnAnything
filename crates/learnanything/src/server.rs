@@ -9,7 +9,7 @@ mod pages;
 mod refusal;
 
 use std::sync::Arc;
-use std::time::Instant as Stopwatch;
+use std::time::{Duration, Instant as Stopwatch};
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
@@ -18,14 +18,19 @@ use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::Response;
 use axum::routing::{get, post, put};
 use tokio::sync::watch;
+use tower_http::timeout::RequestBodyTimeoutLayer;
 
 use crate::classroom::Classroom;
 use crate::dictation::{self, Dictation};
 use crate::identity::Identity;
 use crate::store::Store;
+pub use live::Flows;
 
 /// Octets d'un message, ou d'un objectif : de quoi coller un long document, pas un livre.
 const LARGEST: usize = 200_000;
+
+/// Un envoi qui n'avance plus pendant ce temps est abandonné : un téléphone qui perd le réseau ne le dit pas.
+const STALLED: Duration = Duration::from_secs(20);
 
 /// Rien ne vient d'ailleurs. Les dessins du tuteur sont des images `data:` ; les formules posent leurs mesures en style.
 const POLICY: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; \
@@ -36,6 +41,7 @@ pub struct App {
     pub classroom: Arc<Classroom>,
     pub dictation: Arc<Dictation>,
     pub identity: Identity,
+    pub flows: Flows,
     /// Vrai quand le programme s'arrête : les flux se ferment.
     pub closed: watch::Receiver<bool>,
 }
@@ -61,6 +67,7 @@ pub fn router(app: App) -> Router {
         .route("/api/admin/people/{id}/limits", put(admin::set_own_limits))
         .fallback(pages::page)
         .layer(DefaultBodyLimit::max(LARGEST))
+        .layer(RequestBodyTimeoutLayer::new(STALLED))
         .layer(from_fn(entrance::from_our_page))
         .layer(from_fn_with_state(HeaderValue::from_static(pages::version()), dress))
         .layer(from_fn(log))

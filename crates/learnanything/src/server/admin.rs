@@ -12,7 +12,6 @@ use super::refusal::{Answer, No};
 use crate::api::{Admin, DictationHealth, Limits, OwnLimits};
 use crate::clock;
 
-const DAY: i64 = 24 * 60 * 60 * 1000;
 /// Le plus qu'on puisse régler : au-delà, c'est une faute de frappe.
 const MOST: f64 = 100_000.0;
 
@@ -32,7 +31,7 @@ pub async fn admin(State(app): Shared, _: Owner, month: Result<Query<Month>, Que
         months.insert(0, current);
     }
     let (state, back_at) = app.dictation.state(now);
-    let (today, failed) = app.store.dictations_since(now - DAY)?;
+    let (today, failed) = app.store.dictations_since(now - clock::DAY)?;
     Ok(Json(Admin {
         people: app.store.consumption(&month)?,
         incidents: app.store.incidents(from, to)?,

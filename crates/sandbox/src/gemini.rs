@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use base64::Engine;
@@ -54,9 +54,15 @@ pub enum Reply {
     /// La transcription n'est pas allée au bout : `incomplete`, `failed`…
     Unfinished(&'static str),
     Broken,
+    /// La clé n'est plus bonne, et il la répète dans son refus, comme Google le fait.
+    Suspended,
     /// Il n'accepte plus rien, pendant tant de secondes s'il le dit.
     Refused {
         retry_after: Option<u64>,
+    },
+    /// Un intermédiaire refuse à sa place, avec une page au lieu de JSON.
+    Turned {
+        retry_after: u64,
     },
 }
 
@@ -194,6 +200,14 @@ async fn transcribe(State(ear): State<Arc<Ear>>, headers: HeaderMap, Json(reques
         }
         Reply::Unfinished(status) => Json(json!({ "status": status })).into_response(),
         Reply::Broken => error(StatusCode::INTERNAL_SERVER_ERROR, "An internal error has occurred."),
+        Reply::Suspended => {
+            let why = format!("Permission denied: Consumer 'api_key:{}' has been suspended.", asked.key);
+            error(StatusCode::FORBIDDEN, &why)
+        }
+        Reply::Turned { retry_after } => {
+            let page = (StatusCode::TOO_MANY_REQUESTS, Html("<h1>429</h1>"));
+            ([(header::RETRY_AFTER, retry_after)], page).into_response()
+        }
         Reply::Refused { retry_after } => {
             let mut refusal =
                 error(StatusCode::TOO_MANY_REQUESTS, "Rate limit exceeded (limit: 100 requests per day on Tier 1).");

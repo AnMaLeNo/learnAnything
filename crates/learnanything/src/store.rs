@@ -23,6 +23,11 @@ pub use people::Person;
 pub type Error = rusqlite::Error;
 pub type Result<T> = rusqlite::Result<T>;
 
+/// Ce qu'on écrivait est pour un parcours qui n'existe plus.
+pub fn is_orphan(error: &Error) -> bool {
+    matches!(error, Error::SqliteFailure(why, _) if why.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY)
+}
+
 const SCHEMA: &str = include_str!("store/schema.sql");
 /// La version du schéma, gardée dans la base. En changer demande d'écrire comment passer de l'une à l'autre.
 const VERSION: u32 = 1;
@@ -41,7 +46,9 @@ impl Store {
     }
 
     fn prepare(db: Connection) -> anyhow::Result<Self> {
-        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
+        db.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA secure_delete = ON;",
+        )?;
         match db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? {
             0 => db.execute_batch(&format!("BEGIN; {SCHEMA} PRAGMA user_version = {VERSION}; COMMIT;"))?,
             VERSION => {}

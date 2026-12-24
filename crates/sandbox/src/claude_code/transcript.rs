@@ -17,11 +17,10 @@ pub fn project(home: &Path, folder: &Path) -> PathBuf {
     home.join("projects").join(name)
 }
 
-/// Les fichiers de toutes les sessions, d'où qu'elles aient été ouvertes.
+/// Tout ce que les sessions ont laissé, d'où qu'elles aient été ouvertes : leur conversation, et parfois un dossier du même nom.
 pub fn all(home: &Path) -> Vec<PathBuf> {
     let list = |folder: &Path| std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
-    let projects = list(&home.join("projects"));
-    projects.flat_map(|project| list(&project)).filter(|file| file.extension().is_some_and(|e| e == "jsonl")).collect()
+    list(&home.join("projects")).flat_map(|project| list(&project)).collect()
 }
 
 impl Transcript {
@@ -33,10 +32,18 @@ impl Transcript {
 
     /// La session de cet identifiant. Comme le vrai, il la reprend même depuis un autre dossier.
     pub fn find(home: &Path, id: &str) -> Option<Self> {
-        let path = all(home).into_iter().find(|file| file.file_stem().is_some_and(|name| name == id))?;
+        let name = format!("{id}.jsonl");
+        let path = all(home).into_iter().find(|file| file.file_name().is_some_and(|known| known == name.as_str()))?;
         let written = std::fs::read_to_string(&path).ok()?;
         let lines = written.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
         Some(Self { path, id: id.into(), lines })
+    }
+
+    /// Met de côté ce qu'un résumé remplace, dans un dossier à elle.
+    pub fn set_aside(&self) -> std::io::Result<()> {
+        let folder = self.path.with_extension("");
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("precompact.json"), "[]")
     }
 
     pub fn add(&mut self, mut line: Value) -> std::io::Result<()> {

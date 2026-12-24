@@ -28,6 +28,8 @@ pub struct Lesson {
     pub told: i64,
     /// Ce que l'appli a à lui dire avec le prochain message.
     pub note: Option<String>,
+    /// La discussion jusqu'à cet élément ne lui est plus redonnée : Claude l'a refusée.
+    pub forgotten: i64,
 }
 
 /// Ce qu'un parcours supprimé laisse hors de la base.
@@ -127,13 +129,15 @@ impl Store {
             )
             .optional()?;
         change.commit()?;
+        // Ce qui est effacé n'est plus lisible nulle part : `secure_delete` l'écrase dans la base, et ceci vide son journal.
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         Ok(removed.map(|session| Removed { session, recordings }))
     }
 
     pub fn lesson(&self, course: &str) -> Result<Option<Lesson>> {
         self.db()
             .query_row(
-                "SELECT id, person, goal, start, language, session, told, note FROM courses WHERE id = ?",
+                "SELECT id, person, goal, start, language, session, told, note, forgotten FROM courses WHERE id = ?",
                 [course],
                 |row| {
                     Ok(Lesson {
@@ -145,6 +149,7 @@ impl Store {
                         session: row.get(5)?,
                         told: row.get(6)?,
                         note: row.get(7)?,
+                        forgotten: row.get(8)?,
                     })
                 },
             )
@@ -158,9 +163,14 @@ impl Store {
         Ok(changed > 0)
     }
 
-    /// Le tuteur ne reprendra plus sa session.
+    /// Claude a refusé cette session : le tuteur ne la reprendra plus, et la discussion jusqu'ici ne lui sera plus redonnée.
     pub fn leave_session(&self, course: &str) -> Result<()> {
-        self.db().execute("UPDATE courses SET session = NULL, context = 0 WHERE id = ?", [course])?;
+        self.db().execute(
+            "UPDATE courses SET session = NULL, context = 0,
+                forgotten = coalesce((SELECT max(id) FROM entries WHERE course = ?1), 0)
+             WHERE id = ?1",
+            [course],
+        )?;
         Ok(())
     }
 

@@ -18,7 +18,7 @@ use crate::api::{
 use crate::limits::Allowance;
 use crate::store::{Draft, Person};
 use crate::titles::tidy;
-use crate::{clock, id};
+use crate::{clock, id, limits};
 
 /// Ce qu'on rend d'une discussion en remontant.
 const PAGE: u32 = 60;
@@ -30,9 +30,10 @@ const LONGEST_KEY: usize = 64;
 pub async fn me(State(app): Shared, Learner(person): Learner) -> Answer<Json<Me>> {
     let now = clock::now();
     let allowance = Allowance::of(&app.store, &person, now)?;
-    let (state, back_at) = match app.dictation.state(now) {
-        (DictationState::Ready, _) if allowance.dictation_exhausted() => (DictationState::Exhausted, None),
-        state => state,
+    let (state, back_at) = match (app.dictation.state(now), limits::silent_until(&app.store, &person, now)?) {
+        ((DictationState::Ready, _), _) if allowance.dictation_exhausted() => (DictationState::Exhausted, None),
+        ((DictationState::Ready, _), Some(until)) => (DictationState::Paused, Some(until)),
+        (state, _) => state,
     };
     Ok(Json(Me {
         email: person.email,
@@ -79,9 +80,8 @@ pub async fn edit(
 }
 
 pub async fn remove(State(app): Shared, Learner(person): Learner, Path(id): Path<String>) -> Answer<StatusCode> {
-    let removed = app.store.remove_course(person.id, &id)?.ok_or_else(No::no_course)?;
-    app.classroom.close(&id, removed.session);
-    app.dictation.erase(&removed.recordings);
+    let recordings = app.classroom.remove(person.id, &id)?.ok_or_else(No::no_course)?;
+    app.dictation.erase(&recordings);
     Ok(StatusCode::NO_CONTENT)
 }
 

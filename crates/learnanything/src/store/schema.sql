@@ -32,6 +32,8 @@ CREATE TABLE courses (
     session    TEXT,
     context    INTEGER NOT NULL DEFAULT 0,
     rested_at  INTEGER NOT NULL DEFAULT 0,
+    -- Claude a refusé une session qui contenait la discussion jusqu'à cet élément : elle ne lui est plus redonnée.
+    forgotten  INTEGER NOT NULL DEFAULT 0,
     -- La dernière notion d'un autre parcours dont le tuteur a entendu parler.
     told       INTEGER NOT NULL DEFAULT 0,
     -- Ce que l'appli a à lui dire avec le prochain message.

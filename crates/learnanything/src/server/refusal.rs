@@ -7,8 +7,12 @@ use axum::response::{IntoResponse, Response};
 
 use crate::api::{Reason, Refusal};
 use crate::classroom::Denied;
-use crate::identity::Unreachable;
-use crate::store;
+use crate::dictation::Missed;
+use crate::identity::Unknown;
+use crate::{clock, store};
+
+const RESTARTING: &str = "L'appli redémarre. Réessaie dans un instant.";
+pub const TOO_LONG: &str = "L'enregistrement est trop long.";
 
 /// Un refus et son code HTTP. Jamais 502 ni 504 : Cloudflare les remplace par sa propre page.
 #[derive(Debug)]
@@ -56,14 +60,27 @@ impl No {
 
 impl From<store::Error> for No {
     fn from(error: store::Error) -> Self {
+        // Un autre écran l'a supprimé, entre le moment où on l'a trouvé et celui où on y écrit.
+        if store::is_orphan(&error) {
+            return Self::no_course();
+        }
         Self::internal(&format!("la base : {error}"))
     }
 }
 
-impl From<Unreachable> for No {
-    fn from(error: Unreachable) -> Self {
-        tracing::error!("{error}");
-        Self::unavailable("Impossible de savoir qui est connecté pour le moment. Réessaie dans un instant.")
+impl From<Unknown> for No {
+    fn from(unknown: Unknown) -> Self {
+        tracing::error!("{unknown}");
+        match unknown {
+            Unknown::Unreachable(_) => {
+                Self::unavailable("Impossible de savoir qui est connecté pour le moment. Réessaie dans un instant.")
+            }
+            Unknown::Twice => {
+                let message = "Ton navigateur se présente avec deux connexions à la fois. Efface les cookies de ce site, puis \
+                               recharge la page.";
+                Self::new(StatusCode::FORBIDDEN, Reason::Foreign, message)
+            }
+        }
     }
 }
 
@@ -74,8 +91,28 @@ impl From<Denied> for No {
             Denied::Busy => busy("Le tuteur est déjà en train de répondre."),
             Denied::Elsewhere => busy("Le tuteur te répond déjà dans d'autres parcours. Attends qu'il ait fini."),
             Denied::Nothing => busy("Il n'y a rien à réessayer : le tuteur a répondu."),
-            Denied::Closing => Self::unavailable("L'appli redémarre. Réessaie dans un instant."),
+            Denied::Closing => Self::unavailable(RESTARTING),
             Denied::Store(error) => error.into(),
+        }
+    }
+}
+
+impl From<Missed> for No {
+    fn from(missed: Missed) -> Self {
+        let unavailable = |reason, message| Self::new(StatusCode::SERVICE_UNAVAILABLE, reason, message);
+        match missed {
+            Missed::Busy => {
+                let message = "Une autre dictée est en train d'être transcrite. Attends qu'elle ait fini.";
+                Self::new(StatusCode::CONFLICT, Reason::Busy, message)
+            }
+            Missed::Paused(until) => {
+                let when = clock::soon(until, clock::now());
+                let message = format!("La dictée est en pause : elle revient {when}. En attendant, écris au clavier.");
+                unavailable(Reason::DictationPaused, message)
+            }
+            Missed::Failed => unavailable(Reason::DictationFailed, "La transcription n'a pas marché.".into()),
+            Missed::Closing => unavailable(Reason::DictationFailed, RESTARTING.into()),
+            Missed::Store(error) => error.into(),
         }
     }
 }
@@ -90,9 +127,14 @@ impl From<JsonRejection> for No {
     }
 }
 
+/// Seule une voix se reçoit ainsi.
 impl From<BytesRejection> for No {
-    fn from(_: BytesRejection) -> Self {
-        Self::too_large("L'enregistrement est trop long.")
+    fn from(rejection: BytesRejection) -> Self {
+        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            return Self::too_large(TOO_LONG);
+        }
+        let message = "L'enregistrement n'est pas arrivé en entier.";
+        Self::new(StatusCode::BAD_REQUEST, Reason::DictationFailed, message)
     }
 }
 

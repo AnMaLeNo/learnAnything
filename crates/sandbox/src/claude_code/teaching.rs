@@ -67,7 +67,7 @@ pub fn section(title: &str, explanation: &str, question: &str) -> String {
 }
 
 /// La ligne par laquelle il enregistre une notion qu'il a expliquée.
-fn declared(title: &str) -> String {
+pub fn declared(title: &str) -> String {
     format!("> [!appris] {title}")
 }
 

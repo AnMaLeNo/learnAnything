@@ -90,7 +90,7 @@ name: string | null, language: Language, };
  */
 export type DictationAllowance = { state: DictationState, 
 /**
- * Quand Gemini acceptera de nouveau, pour `paused`.
+ * Quand elle pourra dicter de nouveau, pour `paused`.
  */
 backAt: number | null, 
 /**

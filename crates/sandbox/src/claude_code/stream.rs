@@ -137,6 +137,22 @@ impl Stream {
         whole
     }
 
+    /// Un message qui n'est pas passé au fil de l'eau.
+    pub fn whole(&mut self, text: &str) {
+        self.begun.clear();
+        let index = self.blocks.unwrap_or(0);
+        self.finish(index, json!({ "type": "text", "text": text }));
+        self.blocks = Some(index + 1);
+    }
+
+    /// Refait la demande : le message en cours repart de rien.
+    pub fn again(&mut self) {
+        self.event(json!({ "type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10,
+            "retry_delay_ms": 500, "error_status": null, "error": "unknown" }));
+        self.blocks = None;
+        self.begun.clear();
+    }
+
     /// Demande un outil. `outcome` : ce qu'il a rendu, connu avant que le message soit fini.
     pub fn tool(&mut self, id: &str, name: &str, input: &Value, outcome: impl FnOnce() -> Answer) -> Answer {
         let index = self.open();
@@ -195,7 +211,7 @@ impl Stream {
     }
 
     /// Ce que l'API a refusé, écrit comme un message du tuteur : ce n'en est pas un.
-    pub fn api_error(&self, kind: &str, status: u16, text: &str) {
+    pub fn api_error(&self, kind: &str, status: Option<u16>, text: &str) {
         self.event(
             json!({ "type": "assistant", "error": kind, "is_api_error_message": true, "api_error_status": status,
             "parent_tool_use_id": null, "message": { "model": "<synthetic>", "role": "assistant",

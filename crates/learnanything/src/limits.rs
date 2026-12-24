@@ -4,6 +4,19 @@ use crate::api::Instant;
 use crate::clock;
 use crate::store::{Person, Result, Spent, Store};
 
+/// Les dictées d'une personne en vingt-quatre heures. Google en accepte 1 500 par jour, toutes personnes ensemble : une seule ne
+/// doit pas pouvoir les prendre toutes. Le plus qu'on en ait vu, dans une grosse journée : 45.
+const DICTATIONS_A_DAY: u32 = 200;
+
+/// Quand une personne pourra dicter de nouveau, si elle est à cette borne : dès que la plus ancienne aura un jour.
+pub fn silent_until(store: &Store, person: &Person, now: Instant) -> Result<Option<Instant>> {
+    if person.owner {
+        return Ok(None);
+    }
+    let oldest = store.dictation_back(person.id, &clock::month(now), DICTATIONS_A_DAY)?;
+    Ok(oldest.map(|at| at + clock::DAY).filter(|until| *until > now))
+}
+
 /// Où en est une personne ce mois-ci.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Allowance {

@@ -8,6 +8,8 @@ use reqwest::Method;
 use reqwest::header::{CONTENT_TYPE, COOKIE, HeaderMap};
 use serde_json::{Value, json};
 
+use crate::portier;
+
 /// Au-delà, ce qu'on attend n'arrivera pas.
 pub const PATIENCE: Duration = Duration::from_secs(30);
 
@@ -67,15 +69,17 @@ impl Answer {
 
 impl Visitor {
     pub(crate) fn new(address: Address, name: Option<&str>) -> Self {
-        // Sans liaison gardée : le serveur redémarre pendant certains essais.
-        let http = reqwest::Client::builder().pool_max_idle_per_host(0).timeout(PATIENCE).build().unwrap();
+        // Sans liaison gardée : le serveur redémarre pendant certains essais. Sans certificats : tout est en HTTP, et lire
+        // ceux de la machine prendrait vingt millisecondes à chaque fois.
+        let http = reqwest::Client::builder().pool_max_idle_per_host(0).tls_certs_only([]).timeout(PATIENCE);
+        let http = http.build().unwrap();
         Self { http, address, name: name.map(Into::into) }
     }
 
     pub fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
         let request = self.http.request(method, format!("{}{path}", self.address.get()));
         match &self.name {
-            Some(name) => request.header(COOKIE, format!("theme=clair; qui={name}")),
+            Some(name) => request.header(COOKIE, format!("theme=clair; {}={name}", portier::COOKIE)),
             None => request,
         }
     }
@@ -158,21 +162,26 @@ impl Visitor {
 
     /// Ouvre la page d'un parcours.
     pub async fn live(&self, course: &str) -> Live {
-        self.watch(&format!("/api/courses/{course}/live")).await
+        self.watch(course, None).await.expect("ce parcours existe")
     }
 
     /// La rouvre, en disant le dernier élément qu'elle a.
     pub async fn live_after(&self, course: &str, entry: i64) -> Live {
-        self.watch(&format!("/api/courses/{course}/live?after={entry}")).await
+        self.watch(course, Some(entry)).await.expect("ce parcours existe")
     }
 
-    async fn watch(&self, path: &str) -> Live {
+    /// Se branche sur un parcours, à la suite de l'élément `after` s'il est donné. `None` : ce parcours n'existe pas.
+    pub async fn watch(&self, course: &str, after: Option<i64>) -> Option<Live> {
+        let after = after.map(|entry| format!("?after={entry}")).unwrap_or_default();
         // Un flux dure plus que n'importe quelle demande.
-        let request = self.request(Method::GET, path).timeout(Duration::from_secs(3600));
-        let response = request.send().await.expect("le serveur répond");
-        assert_eq!(response.status(), 200, "{path}");
+        let request = self.request(Method::GET, &format!("/api/courses/{course}/live{after}"));
+        let response = request.timeout(Duration::from_secs(3600)).send().await.expect("le serveur répond");
+        if response.status() == 404 {
+            return None;
+        }
+        assert_eq!(response.status(), 200, "le flux de {course}");
         assert!(response.headers()[CONTENT_TYPE].to_str().unwrap().starts_with("text/event-stream"));
-        Live { response, received: Vec::new() }
+        Some(Live { response, received: Vec::new() })
     }
 
     // --- La dictée ----------------------------------------------------------------------------------------------------------------

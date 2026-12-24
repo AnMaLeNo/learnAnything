@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use learnanything::DATABASE;
-use learnanything::store::{DictationRecord, Expense, Store};
+use learnanything::store::{Expense, Store, Transcribed, Voice};
 use serde_json::json;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -145,19 +145,23 @@ fn dictate(store: &Store, person: i64, now: i64) -> anyhow::Result<()> {
     for (hours, text, seconds) in dictations {
         let at = ago(jiff::Span::new().hours(hours), now);
         let error = text.is_none().then(|| "Gemini refuse (500) : An internal error has occurred.".to_owned());
-        store.keep_dictation(&DictationRecord {
+        let voice = store.begin_dictation(&Voice {
             course: COURSES[0].0.into(),
             at,
+            recording: format!("{}/il-y-a-{hours}-heures.webm", month(at)),
             mime: "audio/webm".into(),
             bytes: 26_000,
             measured: Some(seconds),
-            heard: text.map(|_| seconds),
-            waited: 1.2,
             request: json!({ "model": crate::TRANSCRIBER }).to_string(),
+        })?;
+        let done = Transcribed {
+            waited: 1.2,
+            heard: text.map(|_| seconds),
             text: text.map(Into::into),
             error: error.clone(),
-            ..DictationRecord::default()
-        })?;
+            ..Transcribed::default()
+        };
+        store.end_dictation(voice, &done)?;
         match error {
             Some(error) => store.note_incident(person, learnanything::api::Trouble::Dictation, &error, at)?,
             None => store.spend(person, Expense::Dictation(seconds), &month(at), at)?,

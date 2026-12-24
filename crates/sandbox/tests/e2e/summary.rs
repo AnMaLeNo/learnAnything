@@ -88,6 +88,61 @@ async fn un_message_envoye_pendant_un_resume_passe_juste_apres() {
     assert_eq!(told(&lea.discussion(&course).await), ["tutor : Grosse.", "learner : Oui.", "tutor : Me voilà."]);
 }
 
+/// La liste des sessions à résumer vieillit pendant qu'on les résume, une par une.
+#[tokio::test]
+async fn un_parcours_ou_l_on_revient_pendant_le_resume_d_un_autre_n_est_pas_resume() {
+    let rest = Rest { after: Duration::from_secs(5), above: 100_000 };
+    let world = world_where(|config| config.rest = rest).await;
+    let lea = world.visitor("lea");
+    let gate = world.gate("resume");
+    world.claude.play([Rule::on("/compact", [gate.step()]), Rule::always([Step::say("Grosse.")]).filling(120_000)]);
+    let laid_down = |courses: &str| {
+        world
+            .database()
+            .execute(&format!("UPDATE courses SET active_at = active_at - 60000 WHERE {courses}"), [])
+            .unwrap();
+    };
+    lea.learns("Compter").await;
+    lea.learns("Lire").await;
+    laid_down("true");
+    let compacting = || world.claude.calls().into_iter().find(|call| call.message == "/compact");
+    world.until("un premier résumé a commencé", || compacting().is_some()).await;
+    let first = compacting().unwrap().options.session;
+    let (other, session): (String, String) = world
+        .database()
+        .query_row("SELECT id, session FROM courses WHERE session <> ?", [&first], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap();
+    lea.tells(&other, "Me revoilà.").await;
+    gate.open();
+
+    // Un troisième sert d'horloge : quand vient son tour, celui de l'autre est passé.
+    let third = lea.learns("Écrire").await;
+    let clock = world.claude.last_call().options.session;
+    laid_down(&format!("id = '{third}'"));
+    world.until("le troisième est résumé", || summaries(&world, &clock) == 1).await;
+    assert_eq!((summaries(&world, &first), summaries(&world, &session)), (1, 0));
+}
+
+/// Il finit sans personne, pour que ce qu'il coûte soit compté, puis la session s'efface avec ce qu'il a mis de côté.
+#[tokio::test]
+async fn supprimer_un_parcours_n_attend_pas_la_fin_de_son_resume() {
+    let world = hasty_world().await;
+    let lea = world.visitor("lea");
+    let gate = world.gate("resume");
+    world.claude.play([
+        Rule::on("/compact", [gate.step()]).costing(0.5),
+        Rule::always([Step::say("Grosse.")]).filling(120_000).costing(0.25),
+    ]);
+    let course = lea.learns("Compter").await;
+    let session = world.claude.last_call().options.session;
+    world.until("le résumé a commencé", || summaries(&world, &session) == 1).await;
+    assert_eq!(lea.delete(&format!("/api/courses/{course}")).await.status, 204);
+    assert_eq!(world.claude.running(), 1, "il court toujours");
+    gate.open();
+    world.until("sa session est effacée", || world.claude.sessions().is_empty()).await;
+    assert_eq!(world.owner().get("/api/admin").await.ok()["people"][1]["dollars"], 0.75);
+}
+
 #[tokio::test]
 async fn un_resume_qui_echoue_ne_gene_que_la_proprietaire() {
     let world = hasty_world().await;

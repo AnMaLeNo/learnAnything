@@ -21,7 +21,7 @@ use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
 use crate::api::{AccountUsage, Instant, UsageWindow};
-use crate::{clock, config};
+use crate::{clock, config, id};
 use stream::{Block, Finish, Line, Quota, RateLimit, System};
 
 /// La taille de session, en jetons, à laquelle Claude Code la résume de lui-même.
@@ -37,6 +37,11 @@ const SUMMARY_SILENCE: Duration = Duration::from_secs(600);
 const GOODBYE: Duration = Duration::from_secs(15);
 /// Et pour refermer sa sortie d'erreur, qu'un processus à lui pourrait garder ouverte.
 const LAST_ERRORS: Duration = Duration::from_secs(2);
+
+/// Ce qu'un tour peut coûter au plus, en dollars : au-delà, il s'est emballé. Un tour coûte quelques centimes, et le premier après
+/// une pause bien plus, parce que Claude n'a plus la session en cache : 34 centimes pour 42 000 jetons (mesuré), un peu plus d'un
+/// dollar à 150 000. Claude Code ne compte que le tour en cours, même quand la session se reprend (mesuré aussi).
+const COSTLIEST: &str = "3";
 
 /// Ce qu'il reçoit de l'environnement du programme : de quoi tourner.
 const INHERITED: [&str; 5] = ["HOME", "PATH", "LANG", "USER", "LOGNAME"];
@@ -173,9 +178,10 @@ impl Tutor {
         reading: &mut Reading,
         tell: &mut impl FnMut(Event),
     ) -> Result<Closing, Failure> {
-        let rules = written(launch.system).map_err(|e| Failure::broken(format!("ses consignes : {e}")))?;
+        let file = |text: &str| written(text).map_err(|e| Failure::broken(format!("ses consignes : {e}")));
+        let (rules, access) = (file(launch.system)?, file(&self.access(launch.pass))?);
         let mut child = self
-            .command(launch, rules.path(), summary)
+            .command(launch, rules.path(), access.path(), summary)
             .spawn()
             .map_err(|e| Failure::broken(format!("« {} » ne se lance pas : {e}", self.claude.program.display())))?;
 
@@ -222,7 +228,8 @@ impl Tutor {
                         return Err(failure);
                     }
                 }
-                Err(e) => tracing::warn!("une ligne de Claude Code ne se lit pas ({e}) : {}", start_of(&line)),
+                // Ni la ligne ni l'erreur entière : elles peuvent porter un morceau de la discussion.
+                Err(e) => tracing::warn!("une ligne de Claude Code ne se lit pas ({:?}, {})", e.classify(), e.column()),
             }
         }
         let code = goodbye(&mut child).await;
@@ -240,7 +247,7 @@ impl Tutor {
         Ok(Closing { finish, errors: end_of(&errors), code })
     }
 
-    fn command(&self, launch: &Launch<'_>, rules: &Path, summary: bool) -> Command {
+    fn command(&self, launch: &Launch<'_>, rules: &Path, access: &Path, summary: bool) -> Command {
         let config::Claude { program, model, effort, home, token } = &self.claude;
         let mut command = Command::new(program);
         command
@@ -253,11 +260,11 @@ impl Tutor {
             // Rien de la machine : ni réglage, ni CLAUDE.md, ni navigateur, ni outil intégré, ni autre serveur MCP.
             .args(["--setting-sources", "", "--no-chrome", "--tools", "", "--strict-mcp-config"])
             .arg("--mcp-config")
-            .arg(self.mcp(launch.pass))
+            .arg(access)
             .args(["--allowedTools", &format!("mcp__{}", tools::SERVER)])
             .arg("--settings")
             .arg(self.settings())
-            .args(["--autocompact", &WINDOW.to_string(), "--model", model]);
+            .args(["--autocompact", &WINDOW.to_string(), "--max-budget-usd", COSTLIEST, "--model", model]);
         if let Some(effort) = effort {
             command.args(["--effort", effort]);
         }
@@ -282,7 +289,8 @@ impl Tutor {
         command
     }
 
-    fn mcp(&self, pass: &str) -> String {
+    /// Où sont ses outils, et le jeton qui les ouvre.
+    fn access(&self, pass: &str) -> String {
         json!({ "mcpServers": { tools::SERVER: {
             "type": "http",
             "url": format!("http://127.0.0.1:{}/", self.port),
@@ -302,20 +310,20 @@ impl Tutor {
         .to_string()
     }
 
-    /// Efface une session, où que Claude Code l'ait rangée.
+    /// Efface une session, où que Claude Code l'ait rangée : la conversation, et ce qu'il garde à côté sous le même nom.
     pub fn forget(&self, session: &str) {
+        // Un nom trop court serait aussi le début d'autres sessions.
+        if session.len() != id::UUID {
+            return;
+        }
         let home = self.claude.home.clone().or_else(|| Some(Path::new(&std::env::var_os("HOME")?).join(".claude")));
         let Some(Ok(projects)) = home.map(|home| std::fs::read_dir(home.join("projects"))) else { return };
-        for project in projects.flatten() {
-            // À côté de la conversation, un dossier au même nom garde ce qu'un résumé a mis de côté.
-            let folder = project.path().join(session);
-            let file = folder.with_extension("jsonl");
-            let erased = [
-                if file.is_file() { std::fs::remove_file(&file) } else { Ok(()) },
-                if folder.is_dir() { std::fs::remove_dir_all(&folder) } else { Ok(()) },
-            ];
-            for error in erased.into_iter().filter_map(Result::err) {
-                tracing::warn!("la session {session} n'est pas tout à fait effacée : {error}");
+        let kept = projects.flatten().filter_map(|project| std::fs::read_dir(project.path()).ok()).flatten().flatten();
+        for kept in kept.filter(|kept| kept.file_name().to_string_lossy().starts_with(session)) {
+            let path = kept.path();
+            let erased = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+            if let Err(e) = erased {
+                tracing::warn!("{} n'a pas pu être effacé : {e}", path.display());
             }
         }
     }
@@ -470,10 +478,10 @@ fn account(limit: &RateLimit) -> Option<AccountUsage> {
     (session.is_some() || week.is_some()).then(|| AccountUsage { at: clock::now(), session, week })
 }
 
-/// Ses consignes, dans un fichier : un objectif peut être un texte trop long pour une ligne de commande.
-fn written(system: &str) -> std::io::Result<NamedTempFile> {
-    let mut file = tempfile::Builder::new().prefix("tuteur-").suffix(".md").tempfile()?;
-    file.write_all(system.as_bytes())?;
+/// Un fichier que lui seul peut lire. Une ligne de commande, tout le monde la lit ; et un objectif peut y être trop long.
+fn written(text: &str) -> std::io::Result<NamedTempFile> {
+    let mut file = tempfile::Builder::new().prefix("tuteur-").tempfile()?;
+    file.write_all(text.as_bytes())?;
     file.flush()?;
     Ok(file)
 }
@@ -487,10 +495,6 @@ async fn goodbye(child: &mut Child) -> Option<i32> {
             None
         }
     }
-}
-
-fn start_of(text: &str) -> String {
-    text.chars().take(300).collect()
 }
 
 fn end_of(text: &str) -> String {
@@ -515,7 +519,7 @@ mod tests {
 
     fn told(tutor: &Tutor, session: Session, summary: bool) -> (Vec<String>, HashMap<String, String>) {
         let launch = Launch { system: "", session, pass: "laissez-passer" };
-        let command = tutor.command(&launch, Path::new("/regles.md"), summary);
+        let command = tutor.command(&launch, Path::new("/regles"), Path::new("/outils"), summary);
         let text = |value: &std::ffi::OsStr| value.to_string_lossy().into_owned();
         let command = command.as_std();
         let environment = command.get_envs().filter_map(|(name, value)| Some((text(name), text(value?)))).collect();
@@ -532,6 +536,9 @@ mod tests {
             assert!(arguments.iter().any(|a| a == option), "{option}");
         }
         assert_eq!((after("--resume"), after("--autocompact")), ("abc", "183000"));
+        // Une ligne de commande se lit par tous les comptes de la machine.
+        assert_eq!((after("--system-prompt-file"), after("--mcp-config")), ("/regles", "/outils"));
+        assert!(!arguments.iter().any(|a| a.contains("laissez-passer")));
 
         let allowed = |name: &String| {
             INHERITED.contains(&name.as_str())
@@ -629,14 +636,19 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let project = home.path().join("projects/-donnees-tuteur");
         std::fs::create_dir_all(&project).unwrap();
-        for session in ["a", "b"] {
-            std::fs::write(project.join(format!("{session}.jsonl")), "").unwrap();
+        let (gone, other) = (id::uuid(), id::uuid());
+        for session in [&gone, &other] {
             std::fs::create_dir(project.join(session)).unwrap();
+            for suffix in [".jsonl", ".jsonl.superseded-1798140000000", ".orphaned-1798140000000-a1.jsonl"] {
+                std::fs::write(project.join(format!("{session}{suffix}")), "").unwrap();
+            }
         }
         let mut tutor = tutor(home.path());
         tutor.claude.home = Some(home.path().to_path_buf());
-        tutor.forget("a");
-        assert!(!project.join("a.jsonl").exists() && !project.join("a").exists());
-        assert!(project.join("b.jsonl").exists() && project.join("b").exists());
+        tutor.forget("");
+        tutor.forget(&gone);
+        let left: Vec<String> =
+            std::fs::read_dir(&project).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap()).collect();
+        assert!(left.len() == 4 && left.iter().all(|name| name.starts_with(&other)), "{left:?}");
     }
 }

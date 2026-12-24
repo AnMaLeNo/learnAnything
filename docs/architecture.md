@@ -61,11 +61,12 @@ aucun outil intégré ; un environnement vidé ; des interrupteurs qui coupent c
 conversation (la date, le système, le dossier). Au début de chaque tour, l'évènement `init` dit de quels outils il dispose :
 s'il n'a pas exactement les nôtres, ou s'il parle avant de l'avoir dit, le tour est arrêté.
 
-**Le message d'une personne n'est qu'un message.** Claude Code donne un sens à deux écritures. `@/un/fichier` joint le contenu du
-fichier : c'était, dans la première version, un moyen pour un invité de lire les discussions des autres ; deux interrupteurs le
-coupent. Une barre oblique au début est une commande, qui n'atteint pas le modèle : une espace la précède. Reste une chose qu'on ne sait pas couper : lancé avec la connexion de la
-machine (et non un jeton), Claude Code lui donne l'adresse du compte connecté. Ce n'est le cas qu'en local, où la seule élève
-est la propriétaire du compte.
+**Le message d'une personne n'est qu'un message.** Claude Code donne un sens à deux écritures. `@/un/fichier` joint le contenu
+du fichier : c'était, dans la première version, un moyen pour un invité de lire les discussions des autres ; deux interrupteurs
+le coupent. Une barre oblique au début est une commande, qui n'atteint pas le modèle : une espace la précède.
+
+Reste une chose qu'on ne sait pas couper : lancé avec la connexion de la machine, et non un jeton, Claude Code lui donne
+l'adresse du compte connecté. Ce n'est le cas qu'en local, où la personne qui apprend est celle à qui est le compte.
 
 **Son message est la leçon.** Il a toujours la même forme (`tuteur/REGLES.md`, « La forme ») : son retour sur la réponse, la
 notion apprise, le titre de la suivante, son explication, sa question. L'appli y lit ce dont elle a besoin :
@@ -80,7 +81,8 @@ bout de quinze secondes, parce que l'explication était écrite deux fois, et pa
 reste retenue cinq à sept secondes avant d'arriver d'un bloc. Ainsi, il arrive en deux secondes.
 
 **Ses outils, c'est nous.** Pour le reste, un serveur MCP en boucle locale, sur un port que personne d'autre n'écoute, un jeton
-neuf par tour qui n'ouvre que le parcours de ce tour :
+neuf par tour qui n'ouvre que le parcours de ce tour. Ce jeton et ses consignes lui arrivent par des fichiers que lui seul lit :
+une ligne de commande se lit par tous les comptes de la machine.
 
 | Outil | |
 |---|---|
@@ -93,6 +95,10 @@ neuf par tour qui n'ouvre que le parcours de ce tour :
 des notions des autres parcours. Ensuite, avec chaque message, celles apprises ailleurs depuis la dernière fois. Et si sa
 session a disparu, ce qui a été appris ici et la fin de la discussion : il reprend le fil au lieu de recommencer. Ce qui vient
 ainsi de l'appli est entre `<appli>` et `</appli>`.
+
+Une exception : Claude peut refuser une session pour ce qu'elle contient, un message de la personne ou une parole du tuteur.
+Elle est alors abandonnée, et rien de la discussion jusque-là n'est plus redonné (`courses.forgotten`) : la suivante serait
+refusée aussi, et le parcours bloqué. Restent les notions, et ce que la personne écrit ensuite.
 
 Rien de cela ne va dans le prompt système : il est en tête de la session, et le changer ferait réécrire tout le cache à
 chaque notion apprise.
@@ -116,12 +122,11 @@ Ce qu'on sait de Claude Code se rejoue contre le vrai, à chaque changement de v
    fois fini, d'un bloc, d'après le texte entier que Claude Code redonne alors. Si une liaison coupée lui fait recommencer sa
    demande, l'aperçu s'efface et repart.
 4. S'il échoue, la discussion le dit avec les mots de la personne, l'incident garde la cause pour le propriétaire, et
-   « Réessayer » relance le tour sans rien retaper. Écrire autre chose le relance aussi : il répond à tout ce qui attend. Si
-   Claude refuse ce que contient sa session, elle est abandonnée, et la suite part d'une neuve.
+   « Réessayer » relance le tour sans rien retaper. Écrire autre chose le relance aussi : il répond à tout ce qui attend.
 
 Il n'y a qu'un tour à la fois par parcours. À l'arrêt du programme, on n'en commence plus et on attend la fin de ceux qui
-courent : mettre à jour ne coupe la parole à personne. Un arrêt brutal, lui, laisse sa marque (`courses.answering`) : au
-démarrage suivant, la réponse emportée devient un échec qu'on peut relancer.
+courent, et des dictées : mettre à jour ne coupe la parole à personne. Un arrêt brutal, lui, laisse sa marque
+(`courses.answering`) : au démarrage suivant, la réponse emportée devient un échec qu'on peut relancer.
 
 Un parcours supprimé pendant que le tuteur y répond disparaît tout de suite. La réponse finit sans personne, pour que ce
 qu'elle coûte soit compté, puis la session s'efface.
@@ -156,22 +161,31 @@ parcours et les titres de ses notions. Le texte se pose dans la zone de saisie, 
 ## Qui a le droit
 
 - **Qui est là** : portier. On lui présente le cookie de la requête, pour le nom d'hôte de nos réglages ; on ne croit aucun
-  en-tête. Pas d'identité, pas d'entrée : jamais de personne par défaut. Sans portier dans les réglages, le serveur est à une
-  seule personne, qui en est la propriétaire.
+  en-tête. Pas d'identité, pas d'entrée : jamais de personne par défaut.
+- **Deux sessions dans une même requête : personne.** Un autre site du même domaine peut poser la sienne à côté de la bonne, et
+  portier lirait la première : la personne écrirait et dicterait chez quelqu'un d'autre sans le savoir.
+- **Sans portier dans les réglages**, le serveur est à une seule personne, qui en est la propriétaire. Il ne répond alors qu'à
+  une adresse IP ou à `localhost` : un site d'ailleurs peut faire mener son nom à cette machine, et serait chez lui.
 - **Chacun ses parcours.** Celui d'un autre répond « introuvable », propriétaire compris.
 - **Une requête qui change quelque chose vient de notre page** : le navigateur le dit (`Sec-Fetch-Site`).
 - **La gestion** n'existe que pour le propriétaire.
 - **Ce que le tuteur écrit n'est pas du HTML.** C'est du Markdown rendu en éléments React ; ses dessins sont affichés comme des
   images, où rien ne s'exécute.
 
-## Les limites par mois
+## Les limites
 
-Des dollars de tuteur, des minutes de dictée, remis à zéro le 1er à l'heure de Paris. Le propriétaire n'en a pas. À sa limite de
-tuteur, on relit tout mais on n'écrit plus ; à celle de dictée, on écrit au clavier. La réponse en cours va toujours au bout.
-Supprimer un parcours ne rend rien de ce qu'il a coûté.
+**Par mois** : des dollars de tuteur, des minutes de dictée, remis à zéro le 1er à l'heure de Paris. Le propriétaire n'en a pas.
+À sa limite de tuteur, on relit tout mais on n'écrit plus ; à celle de dictée, on écrit au clavier. La réponse en cours va
+toujours au bout. Supprimer un parcours ne rend rien de ce qu'il a coûté.
 
-Ce qu'une réponse ou une dictée coûte ne se sait qu'à la fin. Pour que cent demandes lancées d'un coup ne passent pas toutes sous
-la limite, une même personne a au plus deux réponses en cours, tous parcours confondus, et une dictée.
+**À la fois.** Ce qu'une réponse ou une dictée coûte ne se sait qu'à la fin. Pour que cent demandes lancées d'un coup ne passent
+pas toutes sous la limite, une même personne a au plus deux réponses en cours, tous parcours confondus, et une dictée. Une voix
+pèse jusqu'à vingt-cinq mégaoctets : elle n'est reçue qu'une fois la place prise. Et le plus ancien des flux d'une personne se
+ferme quand elle en ouvre un vingt et unième.
+
+**Contre l'emballement.** Trois dollars par réponse (elles coûtent quelques centimes, un peu plus d'un dollar au pire), deux
+cents dictées par personne et par jour (Google en accepte 1 500, pour tout le monde). Personne ne devrait jamais voir ces deux
+bornes.
 
 ## Les données
 
@@ -179,3 +193,8 @@ Sous `<données>/` : `learnanything.db` (tout, sauf les voix ; le schéma est da
 `dictees/<mois>/<date>-<aléa>.webm`. Les instants sont en millisecondes depuis 1970.
 
 Les sessions du tuteur sont chez Claude Code (`CLAUDE_CONFIG_DIR/projects/`). En perdre une n'arrête pas un parcours.
+
+**Supprimer un parcours, c'est ne rien en laisser** : la discussion et les notions, écrasées dans les fichiers de la base et pas
+seulement retirées ; les voix ; la session du tuteur. Il reste l'adresse de la personne, ce qu'elle a consommé et les pannes
+rencontrées. Au démarrage, le programme ferme le dossier des données aux autres comptes de la machine, sauf au groupe à qui on
+l'aurait ouvert.

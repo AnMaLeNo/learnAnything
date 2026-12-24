@@ -6,6 +6,9 @@ use jiff::{Timestamp, ToSpan, ZonedDateTime};
 
 use crate::api::Instant;
 
+/// Vingt-quatre heures.
+pub const DAY: Instant = 24 * 60 * 60 * 1000;
+
 pub fn now() -> Instant {
     Timestamp::now().as_millisecond()
 }

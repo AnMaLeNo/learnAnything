@@ -1,7 +1,9 @@
 //! Qui entre : ce que portier dit, et seulement depuis notre page.
 
 use reqwest::Method;
-use sandbox::Visitor;
+use reqwest::header::{AUTHORIZATION, COOKIE, HOST, HeaderValue};
+use sandbox::claude_code::script::{Rule, Step};
+use sandbox::{Visitor, portier};
 use serde_json::{Value, json};
 
 use crate::{told, world, world_where};
@@ -89,6 +91,33 @@ async fn quand_portier_ne_repond_pas_personne_n_entre() {
     world.visitor("lea").get("/api/me").await.ok();
 }
 
+/// Un autre site du même domaine a pu en poser un à côté du nôtre.
+#[tokio::test]
+async fn un_cookie_accentue_a_cote_ne_deconnecte_pas() {
+    let world = world().await;
+    let someone = world.stranger();
+    let cookies = HeaderValue::from_bytes(format!("theme=été; {}=lea", portier::COOKIE).as_bytes()).unwrap();
+    let me = someone.send(someone.request(Method::GET, "/api/me").header(COOKIE, cookies)).await.ok();
+    assert_eq!(me["email"], "lea@exemple.com");
+}
+
+/// Un autre site du même domaine peut en poser un second, que le navigateur enverrait d'abord : elle écrirait chez quelqu'un
+/// d'autre sans le savoir.
+#[tokio::test]
+async fn avec_deux_cookies_de_connexion_personne_n_entre() {
+    let world = world().await;
+    let someone = world.stranger();
+    let hers = |name: &str| format!("{}={name}", portier::COOKIE);
+    let me = || someone.request(Method::GET, "/api/me");
+    let together = me().header(COOKIE, format!("{}; theme=clair; {}", hers("noe"), hers("lea")));
+    let apart = me().header(COOKIE, hers("noe")).header(COOKIE, hers("lea"));
+    for (how, request) in [("dans un en-tête", together), ("dans deux", apart)] {
+        let answer = someone.send(request).await;
+        assert_eq!(answer.status, 403, "{how} : {}", answer.text);
+    }
+    assert_eq!(world.portier.asked(), 0);
+}
+
 #[tokio::test]
 async fn le_nom_d_hote_presente_a_portier_vient_des_reglages() {
     let world = world().await;
@@ -107,6 +136,56 @@ async fn sans_portier_le_serveur_est_a_une_seule_personne_qui_en_est_la_propriet
     let course = alone.learns("Compter").await;
     assert_eq!(told(&alone.discussion(&course).await), ["tutor : ## Notion 1"]);
     alone.get("/api/admin").await.ok();
+}
+
+/// Un site peut donner à son propre nom l'adresse de cette machine : le navigateur croirait sa page chez elle.
+#[tokio::test]
+async fn sans_portier_seul_un_nom_qui_est_cette_machine_est_servi() {
+    let world = world_where(|config| config.portier = None).await;
+    let alone = world.stranger();
+    let status = async |method: Method, path: &str, host: &str| {
+        let request = alone.request(method, path).header(HOST, host).header("Sec-Fetch-Site", "same-origin");
+        alone.send(request.json(&json!({ "goal": "Compter", "language": "fr" }))).await.status
+    };
+    for host in ["localhost:8420", "localhost", "127.0.0.1:8420", "192.168.1.20", "[::1]:8420"] {
+        assert_eq!(status(Method::GET, "/api/me", host).await, 200, "{host}");
+    }
+    for host in ["piege.exemple.org:8420", "localhost.exemple.org", "127.0.0.1.exemple.org"] {
+        assert_eq!(status(Method::GET, "/api/admin", host).await, 403, "{host}");
+        assert_eq!(status(Method::POST, "/api/courses", host).await, 403, "{host}");
+    }
+    assert!(alone.courses().await.is_empty());
+}
+
+/// D'autres programmes tournent sur la machine, et joignent la même boucle locale que lui.
+#[tokio::test]
+async fn les_outils_du_tuteur_ne_s_ouvrent_qu_avec_le_jeton_d_un_tour_en_cours() {
+    let world = world().await;
+    let lea = world.visitor("lea");
+    let gate = world.gate("suite");
+    world.claude.play([Rule::always([Step::begin("Je com"), gate.step(), Step::say("prends.")])]);
+    let opening = lea.post("/api/courses", json!({ "goal": "Compter", "language": "fr" })).await.ok();
+    let mut page = lea.live(opening["id"].as_str().unwrap()).await;
+    page.hears("Je com").await;
+    let call = world.claude.last_call();
+    let server = &call.mcp["mcpServers"]["cours"];
+    let (url, pass) = (server["url"].as_str().unwrap(), server["headers"]["Authorization"].as_str().unwrap());
+    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+    let http = reqwest::Client::builder().tls_certs_only([]).build().unwrap();
+    let status = async |authorization: Option<&str>| {
+        let mut request = http.post(url).json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+        if let Some(pass) = authorization {
+            request = request.header(AUTHORIZATION, pass);
+        }
+        request.send().await.unwrap().status().as_u16()
+    };
+    assert_ne!(status(Some(pass)).await, 401);
+    gate.open();
+    page.answered().await;
+    for closed in [Some(pass), None, Some("Bearer "), Some("Bearer x")] {
+        assert_eq!(status(closed).await, 401, "{closed:?}");
+    }
+    assert!(!call.options.mcp_config.exists(), "le fichier qui le portait non plus ne reste pas");
 }
 
 #[tokio::test]

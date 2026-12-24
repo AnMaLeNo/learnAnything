@@ -83,15 +83,20 @@ impl Store {
     }
 
     /// Ce que la personne a écrit depuis la dernière parole du tuteur : ce à quoi il doit répondre. Après un échec, elle a pu
-    /// écrire de nouveau plutôt que réessayer.
+    /// écrire de nouveau plutôt que réessayer. Ce que Claude a refusé n'en est plus, sauf si elle n'a rien écrit depuis.
     pub fn unanswered(&self, course: &str) -> Result<Vec<String>> {
         let db = self.db();
         let mut said = db.prepare_cached(
-            "SELECT text FROM entries WHERE course = ?1 AND kind = 'learner' AND id > coalesce(
+            "SELECT text, id <= (SELECT forgotten FROM courses WHERE id = ?1)
+             FROM entries WHERE course = ?1 AND kind = 'learner' AND id > coalesce(
                 (SELECT max(id) FROM entries WHERE course = ?1 AND kind NOT IN ('learner', 'failure')), 0)
              ORDER BY id",
         )?;
-        said.query_map([course], |row| row.get(0))?.collect()
+        let mut said =
+            said.query_map([course], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<Vec<(String, bool)>>>()?;
+        let refused = said.iter().filter(|(_, refused)| *refused).count();
+        said.drain(..refused.min(said.len().saturating_sub(1)));
+        Ok(said.into_iter().map(|(text, _)| text).collect())
     }
 
     /// Les derniers messages du tuteur, le plus récent d'abord.

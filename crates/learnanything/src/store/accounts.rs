@@ -1,6 +1,6 @@
 //! Les comptes : ce que chacun a dépensé, les dictées gardées, ce qui n'a pas marché.
 
-use rusqlite::{Row, params};
+use rusqlite::{OptionalExtension, Row, params};
 
 use super::{Result, Store};
 use crate::api::{Incident, Instant, OwnLimits, PersonRow, Trouble};
@@ -11,7 +11,7 @@ pub enum Expense {
     Lesson(f64),
     /// Un résumé de sa session, en dollars.
     Summary(f64),
-    /// Une dictée, en secondes de voix.
+    /// Une dictée, en secondes de voix : zéro si Gemini l'a refusée.
     Dictation(f64),
 }
 
@@ -77,6 +77,19 @@ impl Store {
             params![person, month],
             |row| Ok(Spent { dollars: row.get(0)?, minutes: row.get(1)? }),
         )
+    }
+
+    /// L'instant de la `rank`-ième dictée d'une personne dans ce mois, en remontant : même refusée, même d'un parcours supprimé
+    /// depuis.
+    pub fn dictation_back(&self, person: i64, month: &str, rank: u32) -> Result<Option<Instant>> {
+        self.db()
+            .query_row(
+                "SELECT at FROM expenses WHERE month = ? AND person = ? AND what = 'dictation'
+                 ORDER BY at DESC LIMIT 1 OFFSET ?",
+                params![month, person, rank - 1],
+                |row| row.get(0),
+            )
+            .optional()
     }
 
     /// Les mois où quelqu'un a dépensé quelque chose, du plus récent au plus ancien.

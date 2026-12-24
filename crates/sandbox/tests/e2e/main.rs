@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used)]
 
 mod admin;
+mod chance;
 mod courses;
 mod delivery;
 mod dictation;
@@ -15,13 +16,15 @@ mod lesson;
 mod limits;
 mod live;
 mod pages;
+mod shown;
 mod shutdown;
 mod summary;
 
 use std::path::Path;
+use std::time::Duration;
 
 use learnanything::config::Config;
-use sandbox::World;
+use sandbox::{Answer, World};
 use serde_json::Value;
 
 const FAKE_CLAUDE: &str = env!("CARGO_BIN_EXE_fake-claude");
@@ -34,6 +37,20 @@ async fn world() -> World {
 /// Un monde dont cet essai change les réglages.
 async fn world_where(settle: impl FnOnce(&mut Config)) -> World {
     World::open(Path::new(FAKE_CLAUDE), settle).await
+}
+
+/// Refait cette demande tant que le tuteur est pris ailleurs.
+async fn once_free(ask: impl AsyncFn() -> Answer) -> Answer {
+    let insist = async {
+        loop {
+            let answer = ask().await;
+            if answer.status != 409 {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), insist).await.expect("le tuteur ne se libère jamais")
 }
 
 /// Ce qui s'est dit, en raccourci : `learner : Douze.`, `tutor : ## Addition`, `learned : Addition`. D'un message, la première

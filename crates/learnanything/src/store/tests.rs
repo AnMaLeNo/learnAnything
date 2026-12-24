@@ -124,6 +124,10 @@ fn le_dernier_element_dit_a_qui_c_est() {
 
     scene.store.say("maths", "allô ?", "cle-2", 60).unwrap();
     assert_eq!(scene.store.unanswered("maths").unwrap(), ["5", "allô ?"], "il doit répondre aux deux");
+    scene.store.leave_session("maths").unwrap();
+    assert_eq!(scene.store.unanswered("maths").unwrap(), ["allô ?"], "refusés : seul le dernier peut se retenter");
+    scene.store.say("maths", "autre chose", "cle-3", 70).unwrap();
+    assert_eq!(scene.store.unanswered("maths").unwrap(), ["autre chose"]);
     scene.tutor("maths", "Juste.");
     assert_eq!(scene.store.unanswered("maths").unwrap(), [""; 0]);
 }
@@ -148,6 +152,8 @@ fn supprimer_un_parcours_efface_tout_sauf_ce_qu_il_a_coute() {
     // Ce qui arrive encore pour lui ne le fait pas revenir.
     assert!(!store.end_dictation(dictation, &Transcribed::default()).unwrap());
     assert!(!store.open_session("maths", "session-2").unwrap());
+    let orphans = [store.begin_dictation(&voice).err(), store.say("maths", "Oui.", "cle", 50).err()];
+    assert!(orphans.iter().all(|error| error.as_ref().is_some_and(is_orphan)), "{orphans:?}");
 }
 
 #[test]
@@ -160,6 +166,11 @@ fn les_comptes_se_tiennent_par_mois_et_par_personne() {
     assert_eq!(store.spent(alice.id, "2026-12").unwrap(), Spent { dollars: 0.5, minutes: 1.5 });
     assert_eq!(store.spent(bob.id, "2026-12").unwrap(), Spent::default());
     assert_eq!(store.months().unwrap(), ["2026-12", "2026-11"]);
+
+    // Une dictée refusée ne coûte rien, mais compte dans la journée.
+    store.spend(alice.id, Expense::Dictation(0.0), "2026-12", 5).unwrap();
+    let back = |rank| store.dictation_back(alice.id, "2026-12", rank).unwrap();
+    assert_eq!((back(1), back(2), back(3)), (Some(5), Some(4), None));
 
     store.set_limits(Limits { tutor: 7.0, dictation: 30.0 }).unwrap();
     assert_eq!(store.limits().unwrap(), Limits { tutor: 7.0, dictation: 30.0 });

@@ -1,5 +1,6 @@
 //! Qui entre : la personne connectée, et seulement depuis notre page.
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::extract::{FromRequest, FromRequestParts, Request};
@@ -12,6 +13,7 @@ use super::App;
 use super::refusal::No;
 use crate::api::Reason;
 use crate::clock;
+use crate::identity::Identity;
 use crate::store::Person;
 
 /// La personne connectée.
@@ -24,10 +26,17 @@ impl FromRequestParts<Arc<App>> for Learner {
     type Rejection = No;
 
     async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, No> {
+        // Sans portier, tout est à qui passe : un site d'ailleurs, dont le nom mènerait à cette machine, serait chez lui.
+        if matches!(app.identity, Identity::Alone) && !by_address(&parts.headers) {
+            let message = "Sans connexion, learnAnything ne répond pas sous un nom de domaine : ouvre-le par l'adresse de la \
+                           machine, comme 127.0.0.1.";
+            return Err(No::new(StatusCode::FORBIDDEN, Reason::Foreign, message));
+        }
         // Un autre site du même domaine a pu poser un cookie accentué à côté du nôtre : il ne doit pas le rendre illisible.
-        let cookie = parts.headers.get(header::COOKIE).map(|cookie| String::from_utf8_lossy(cookie.as_bytes()));
+        let cookies = parts.headers.get_all(header::COOKIE).iter().map(|line| String::from_utf8_lossy(line.as_bytes()));
+        let cookie = cookies.collect::<Vec<_>>().join("; ");
         // Jamais de personne par défaut : une appli réglée par erreur sur « ouverte à tous » chez portier arrive ici.
-        let Some(who) = app.identity.who(cookie.as_deref().unwrap_or_default()).await? else {
+        let Some(who) = app.identity.who(&cookie).await? else {
             let message = "Tu n'es plus connecté. Recharge la page pour te reconnecter.";
             return Err(No::new(StatusCode::UNAUTHORIZED, Reason::SignedOut, message));
         };
@@ -68,6 +77,14 @@ fn ours(headers: &HeaderMap) -> bool {
     }
 }
 
+/// La page est ouverte par une adresse IP, ou par `localhost` : un nom de domaine, lui, peut être à n'importe qui.
+fn by_address(headers: &HeaderMap) -> bool {
+    let Some(host) = headers.get(header::HOST).and_then(|host| host.to_str().ok()) else { return false };
+    let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
+    let address = host.trim_matches(['[', ']']);
+    name == "localhost" || host.parse::<SocketAddr>().is_ok() || address.parse::<IpAddr>().is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use axum::http::HeaderName;
@@ -88,5 +105,17 @@ mod tests {
         assert!(!from(&[("origin", "https://autre.exemple.com"), ("host", "learn.exemple.com")]));
         assert!(!from(&[("origin", "null"), ("host", "learn.exemple.com")]));
         assert!(from(&[]));
+    }
+
+    #[test]
+    fn un_nom_de_domaine_n_est_pas_une_adresse() {
+        let from = |host: &str| by_address(&[(header::HOST, host.parse().unwrap())].into_iter().collect());
+        for host in ["localhost", "localhost:8420", "127.0.0.1:8420", "192.168.1.20", "[::1]:8420", "[::1]"] {
+            assert!(from(host), "{host}");
+        }
+        for host in ["mechant.exemple.org:8420", "localhost.exemple.org", "127.0.0.1.exemple.org", ""] {
+            assert!(!from(host), "{host}");
+        }
+        assert!(!by_address(&HeaderMap::new()));
     }
 }

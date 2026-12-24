@@ -16,6 +16,9 @@ pub fn secret() -> String {
     rand::random::<[u8; 32]>().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// La longueur d'un UUID écrit.
+pub const UUID: usize = 36;
+
 /// Un UUID version 4 : le nom d'une session de Claude Code.
 pub fn uuid() -> String {
     let mut bytes = rand::random::<[u8; 16]>();
@@ -33,7 +36,7 @@ mod tests {
     fn un_uuid_a_la_forme_attendue() {
         let uuid = uuid();
         assert_eq!(uuid.split('-').map(str::len).collect::<Vec<_>>(), [8, 4, 4, 4, 12]);
-        assert_eq!(uuid.as_bytes()[14], b'4');
+        assert_eq!((uuid.len(), uuid.as_bytes()[14]), (UUID, b'4'));
         assert!(b"89ab".contains(&uuid.as_bytes()[19]));
     }
 }

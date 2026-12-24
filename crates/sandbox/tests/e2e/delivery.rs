@@ -31,6 +31,41 @@ async fn le_meme_message_envoye_deux_fois_n_est_garde_et_donne_qu_une() {
     assert_eq!(lea.courses().await[0]["awaiting"], "learner");
 }
 
+/// Une page impatiente, ou deux écrans : tout arrive en même temps.
+#[tokio::test]
+async fn dix_envois_simultanes_du_meme_message_n_en_font_qu_un() {
+    let world = world().await;
+    let lea = world.visitor("lea");
+    let course = lea.learns("Compter").await;
+    let path = format!("/api/courses/{course}/messages");
+    let sends: Vec<_> = (0..10)
+        .map(|_| {
+            let (lea, path) = (lea.clone(), path.clone());
+            tokio::spawn(async move { lea.post(&path, json!({ "text": "Cinq.", "key": "a1b2" })).await.status })
+        })
+        .collect();
+    for send in sends {
+        assert_eq!(send.await.unwrap(), 202);
+    }
+    lea.live(&course).await.answered().await;
+    let expected = ["tutor : ## Notion 1", "learner : Cinq.", "tutor : Juste pour la notion 1."];
+    assert_eq!(told(&lea.discussion(&course).await), expected);
+    assert_eq!(world.claude.calls().len(), 2);
+}
+
+#[tokio::test]
+async fn de_deux_messages_envoyes_ensemble_un_seul_passe() {
+    let world = world().await;
+    let lea = world.visitor("lea");
+    let course = lea.learns("Compter").await;
+    let (one, two) = tokio::join!(lea.say(&course, "Un."), lea.say(&course, "Deux."));
+    let mut statuses = [one.status, two.status];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [202, 409]);
+    lea.live(&course).await.answered().await;
+    assert_eq!(lea.discussion(&course).await.len(), 3, "celui qui est refusé n'est pas gardé");
+}
+
 /// Le tour qui vient de finir a pu épuiser son mois : ce message-là est quand même passé.
 #[tokio::test]
 async fn un_message_deja_garde_ne_se_refuse_pas_meme_a_la_limite_du_mois() {

@@ -1,6 +1,6 @@
 //! La dictée : un enregistrement de la voix devient du texte, transcrit par Gemini.
 //!
-//! La clé reste ici : elle ne va ni à la page ni au tuteur, qui ne reçoit que le texte relu par la personne.
+//! La clé reste ici : elle ne va ni à la page, ni au tuteur, qui ne reçoit que le texte relu par la personne, ni au journal.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -14,6 +14,7 @@ use jiff::{Timestamp, tz::TimeZone};
 use reqwest::{StatusCode, header};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::api::{DictationState, Instant, Language, Notion, Trouble};
 use crate::config::Gemini;
@@ -36,6 +37,10 @@ const FASTEST: f64 = 30.0;
 const MARGIN: f64 = 20.0;
 /// L'attente quand Gemini refuse sans dire jusqu'à quand.
 const PAUSE: u64 = 60;
+/// Octets par seconde de voix, au débit que la page demande au navigateur : quand rien d'autre ne dit la durée.
+const BYTES_PER_SECOND: f64 = 4_000.0;
+/// Les voix en même temps, toutes personnes ensemble. Chacune prend jusqu'à cent mégaoctets de mémoire.
+const SEATS: u32 = 8;
 
 pub struct Dictation {
     gemini: Option<Gemini>,
@@ -44,17 +49,20 @@ pub struct Dictation {
     recordings: PathBuf,
     /// Gemini n'accepte plus rien jusque-là.
     paused: Mutex<Option<Instant>>,
-    /// Les personnes dont une voix se transcrit. Une à la fois chacune : ce qu'elle coûte ne se sait qu'à la fin.
+    /// Les personnes qui ont la parole.
     speaking: Mutex<HashSet<i64>>,
+    seats: Arc<Semaphore>,
 }
 
-/// Une personne dont la voix se transcrit, jusqu'à ce que ce soit fini.
-struct Speaking {
+/// La parole d'une personne, de la réception de sa voix à la réponse de Gemini. Une à la fois chacune : ce qu'une voix coûte ne
+/// se sait qu'à la fin.
+pub struct Floor {
     dictation: Arc<Dictation>,
     person: i64,
+    _seat: OwnedSemaphorePermit,
 }
 
-impl Drop for Speaking {
+impl Drop for Floor {
     fn drop(&mut self) {
         locked(&self.dictation.speaking).remove(&self.person);
     }
@@ -62,7 +70,6 @@ impl Drop for Speaking {
 
 /// Une prise de voix.
 pub struct Take {
-    pub person: i64,
     pub course: String,
     pub language: Language,
     /// Les notions du parcours : leurs mots sont ceux qu'on attend.
@@ -75,9 +82,11 @@ pub struct Take {
 
 #[derive(Debug, PartialEq)]
 pub enum Missed {
-    /// Une autre voix de la même personne se transcrit déjà.
+    /// La personne a déjà la parole.
     Busy,
     Paused(Instant),
+    /// Le programme s'arrête.
+    Closing,
     Failed,
     Store(store::Error),
 }
@@ -156,7 +165,8 @@ pub fn accepted(content_type: &str) -> Option<&'static str> {
 impl Dictation {
     pub fn new(gemini: Option<Gemini>, recordings: PathBuf) -> reqwest::Result<Self> {
         let client = reqwest::Client::builder().timeout(PATIENCE).build()?;
-        Ok(Self { gemini, client, recordings, paused: Mutex::default(), speaking: Mutex::default() })
+        let seats = Arc::new(Semaphore::new(SEATS as usize));
+        Ok(Self { gemini, client, recordings, paused: Mutex::default(), speaking: Mutex::default(), seats })
     }
 
     /// Où en est la dictée, pour tout le monde, et quand elle revient si elle est en pause.
@@ -170,25 +180,26 @@ impl Dictation {
         }
     }
 
-    /// Fait transcrire une prise, la garde et la compte. Un texte vide : rien n'a été entendu.
-    pub async fn transcribe(self: &Arc<Self>, store: &Arc<Store>, take: Take) -> Result<String, Missed> {
+    /// Donne la parole à une personne. À demander avant de recevoir sa voix, qui peut peser vingt-cinq mégaoctets.
+    pub async fn floor(self: &Arc<Self>, person: i64) -> Result<Floor, Missed> {
         if let (_, Some(until)) = self.state(clock::now()) {
             return Err(Missed::Paused(until));
         }
-        if !locked(&self.speaking).insert(take.person) {
+        let seat = self.seats.clone().acquire_owned().await.map_err(|_| Missed::Closing)?;
+        if !locked(&self.speaking).insert(person) {
             return Err(Missed::Busy);
         }
-        let speaking = Speaking { dictation: self.clone(), person: take.person };
-        let store = store.clone();
-        // Dans sa propre tâche : la page peut se fermer, la dictée se garde et se compte quand même.
-        let transcribed = tokio::spawn(async move { speaking.dictation.run(&store, &take).await });
-        transcribed.await.unwrap_or_else(|panic| {
-            tracing::error!("dictée : {panic}");
-            Err(Missed::Failed)
-        })
+        Ok(Floor { dictation: self.clone(), person, _seat: seat })
     }
 
-    async fn run(&self, store: &Store, take: &Take) -> Result<String, Missed> {
+    /// N'accepte plus de voix, et attend celles qui se transcrivent.
+    pub async fn wind_down(&self) {
+        // Avoir toutes les places, c'est que plus personne ne parle.
+        let _all = self.seats.acquire_many(SEATS).await;
+        self.seats.close();
+    }
+
+    async fn run(&self, store: &Store, person: i64, take: &Take) -> Result<String, Missed> {
         let Some(gemini) = &self.gemini else { return Err(Missed::Failed) };
         let now = clock::now();
         let settings = settings(take.language, &take.notions);
@@ -208,27 +219,29 @@ impl Dictation {
         let started = Stopwatch::now();
         let reply = self.ask(gemini, take, &settings).await;
         let mut done = Transcribed { waited: started.elapsed().as_secs_f64(), ..Transcribed::default() };
+        let mut spent = 0.0;
         let outcome = match reply {
             Ok((raw, reply)) => {
                 let text = reply.text();
                 done.heard = reply.heard();
                 // À défaut de ce qu'il dit avoir écouté, ce que la page a mesuré.
-                let seconds = done.heard.or(take.measured.map(|seconds| seconds.clamp(0.0, LONGEST)));
-                done.invented = seconds.is_some_and(|seconds| invented(&text, seconds));
+                let known = done.heard.or(take.measured.map(|seconds| seconds.min(LONGEST)));
+                spent = known.unwrap_or_else(|| weighed(take.audio.len()));
+                done.invented = known.is_some_and(|seconds| invented(&text, seconds));
                 done.text = Some(text.clone());
                 done.response = Some(raw.to_string());
-                if let Some(seconds) = seconds {
-                    store.spend(take.person, Expense::Dictation(seconds), &clock::month(now), now)?;
-                }
                 Ok(if done.invented { String::new() } else { text })
             }
             Err(Refused { detail, pause }) => {
+                let detail = detail.replace(&gemini.key, "(la clé)");
                 tracing::warn!("dictée : {detail}");
-                store.note_incident(take.person, Trouble::Dictation, &detail, now)?;
+                store.note_incident(person, Trouble::Dictation, &detail, now)?;
                 done.error = Some(detail);
                 Err(self.pause(pause))
             }
         };
+        // Refusée, elle ne coûte rien à la personne, mais elle compte dans sa journée.
+        store.spend(person, Expense::Dictation(spent), &clock::month(now), now)?;
         if !store.end_dictation(id, &done)? {
             self.erase(&[voice.recording]);
         }
@@ -300,6 +313,19 @@ impl Dictation {
     }
 }
 
+impl Floor {
+    /// Fait transcrire une prise, la garde et la compte. Un texte vide : rien n'a été entendu.
+    pub async fn transcribe(self, store: &Arc<Store>, take: Take) -> Result<String, Missed> {
+        let store = store.clone();
+        // Dans sa propre tâche : la page peut se fermer, la dictée se garde et se compte quand même.
+        let transcribed = tokio::spawn(async move { self.dictation.run(&store, self.person, &take).await });
+        transcribed.await.unwrap_or_else(|panic| {
+            tracing::error!("dictée : {panic}");
+            Err(Missed::Failed)
+        })
+    }
+}
+
 /// Le nom du fichier d'une voix, rangé par mois.
 fn name(mime: &str, now: Instant) -> String {
     let at = Timestamp::from_millisecond(now).unwrap_or_default().to_zoned_datetime(TimeZone::system());
@@ -328,6 +354,13 @@ fn settings(language: Language, notions: &[Notion]) -> Value {
         settings["custom_vocabulary"] = json!(words);
     }
     settings
+}
+
+/// La durée d'une voix d'après son poids.
+fn weighed(bytes: usize) -> f64 {
+    #[expect(clippy::cast_precision_loss, reason = "vingt-cinq millions au plus")]
+    let bytes = bytes as f64;
+    (bytes / BYTES_PER_SECOND).min(LONGEST)
 }
 
 /// Un texte trop long pour avoir été dit en ce temps : sur un enregistrement presque vide, il arrive à Gemini de recopier

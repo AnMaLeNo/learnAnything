@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use tokio::sync::{Notify, Semaphore, broadcast};
 
-use crate::api::{AccountUsage, Content, Instant, Live, Notion, Page, Trouble, Turn};
+use crate::api::{AccountUsage, Content, Entry, Instant, Live, Notion, Page, Trouble, Turn};
 use crate::config::Rest;
 use crate::speech::Speech;
-use crate::store::{self, Draft, Expense, Lesson, Refused, Store};
+use crate::store::{self, Draft, Expense, Lesson, Refused, Removed, Store};
 use crate::tutor::prompts::{self, Ask};
 use crate::tutor::{Cause, End, Event, Failure, Launch, Outcome, Session, Tutor};
 use crate::{cards, clock, id};
@@ -207,8 +207,12 @@ impl Classroom {
     // Les pages.
 
     /// Branche une page : l'état de la discussion depuis l'élément `after` (ou ses derniers éléments), puis ce qui arrive.
-    pub fn watch(&self, course: &str, after: Option<i64>) -> store::Result<Seat> {
+    /// `None` s'il n'est pas à cette personne.
+    pub fn watch(&self, person: i64, course: &str, after: Option<i64>) -> store::Result<Option<Seat>> {
         let mut rooms = self.rooms();
+        if self.store.course(person, course)?.is_none() {
+            return Ok(None);
+        }
         let next = after.map(|after| self.store.since(course, after)).transpose()?.flatten();
         let follows = next.is_some();
         let page = match next {
@@ -217,7 +221,8 @@ impl Classroom {
             None => self.store.page(course, None, FIRST_PAGE)?,
         };
         let room = rooms.enter(course);
-        Ok(Seat { opened: Live::Opened { page, follows, turn: room.turn.clone() }, next: room.pages.subscribe() })
+        let opened = Live::Opened { page, follows, turn: room.turn.clone() };
+        Ok(Some(Seat { opened, next: room.pages.subscribe() }))
     }
 
     pub fn is_answering(&self, course: &str) -> bool {
@@ -255,28 +260,28 @@ impl Classroom {
         let unanswered = self.store.unanswered(course)?;
         let ask = if !unanswered.is_empty() {
             Ask::Answer(unanswered)
-        } else if !failed {
-            return Err(Denied::Nothing);
+        } else if failed {
+            self.resume(course)?
         } else {
-            match self.read_since_answer(course)? {
-                read if read.is_empty() => Ask::Opening,
-                read => Ask::Resume(read),
-            }
+            return Err(Denied::Nothing);
         };
         self.begin(&mut rooms, person, course, ask)
     }
 
-    /// Ce que la personne a lu de la réponse en cours, depuis son dernier message.
-    fn read_since_answer(&self, course: &str) -> store::Result<String> {
+    /// Reprend une réponse coupée, d'après ce que la personne en a lu depuis son dernier message. Rien : elle est toute à faire.
+    fn resume(&self, course: &str) -> store::Result<Ask> {
+        let forgotten = self.store.lesson(course)?.map_or(0, |lesson| lesson.forgotten);
         let entries = self.store.page(course, None, REMEMBERED)?.entries;
         let since =
             entries.iter().rposition(|entry| matches!(entry.content, Content::Learner { .. })).map_or(0, |at| at + 1);
-        let read = entries[since..].iter().filter_map(|entry| match &entry.content {
-            Content::Tutor { text } => Some(text.clone()),
-            Content::Learned { title, .. } => Some(format!("(« {title} » est enregistrée.)")),
-            _ => None,
-        });
-        Ok(read.collect::<Vec<_>>().join("\n\n"))
+        let read =
+            entries[since..].iter().filter(|entry| entry.id > forgotten).filter_map(|entry| match &entry.content {
+                Content::Tutor { text } => Some(text.clone()),
+                Content::Learned { title, .. } => Some(format!("(« {title} » est enregistrée.)")),
+                _ => None,
+            });
+        let read = read.collect::<Vec<_>>().join("\n\n");
+        Ok(if read.is_empty() { Ask::Opening } else { Ask::Resume(read) })
     }
 
     /// Retire de la discussion une réponse échouée que la suite remplace.
@@ -348,7 +353,8 @@ impl Classroom {
                 End::Finished => return Err(Failure::broken("le tuteur a fini son tour sans rien écrire")),
                 End::Failed(failure) => {
                     if failure.cause == Cause::Refused {
-                        // La reprendre donnerait le même refus : la prochaine réponse partira d'une session neuve.
+                        // La reprendre donnerait le même refus : la prochaine réponse partira d'une session neuve, sans rien
+                        // de ce que celle-ci contenait.
                         self.store.leave_session(course).map_err(broken)?;
                         self.tutor.forget(&name);
                     }
@@ -367,18 +373,17 @@ impl Classroom {
     fn compose(&self, lesson: &Lesson, ask: &Ask, fresh: bool) -> store::Result<(String, i64)> {
         let (course, note) = (&lesson.course, lesson.note.as_deref());
         let (news, told) = self.store.learned_elsewhere(course, if fresh { 0 } else { lesson.told })?;
-        if !fresh || *ask == Ask::Opening {
+        let here = if fresh { self.store.notions_of(course)? } else { Vec::new() };
+        if !fresh || (*ask == Ask::Opening && here.is_empty()) {
             return Ok((prompts::message(ask, &news, note), told));
         }
-        let recent = self.store.page(course, None, REMEMBERED)?.entries;
-        let mut ask = ask.clone();
-        // La session d'avant a été refusée, peut-être pour l'un de ces messages : seul le dernier est donné.
-        if let Ask::Answer(said) = &mut ask
-            && lesson.session.is_none()
-        {
-            said.drain(..said.len().saturating_sub(1));
+        let mut recent = self.store.page(course, None, REMEMBERED)?.entries;
+        // Ce à quoi il répond vient à part, à la fin.
+        while matches!(recent.last(), Some(Entry { content: Content::Learner { .. }, .. })) {
+            recent.pop();
         }
-        Ok((prompts::recovery(&ask, &self.store.notions_of(course)?, &news, &recent, note), told))
+        recent.retain(|entry| entry.id > lesson.forgotten);
+        Ok((prompts::recovery(ask, &here, &news, &recent, note), told))
     }
 
     fn hear(&self, course: &str, event: Event) {
@@ -600,12 +605,22 @@ impl Classroom {
 
     // La fin.
 
-    /// Ferme un parcours supprimé : ses pages se débranchent, sa session s'efface. Une réponse ou un résumé en cours va à son
-    /// terme sans personne, pour que ce qu'il coûte soit compté ; la session attend cette fin pour disparaître.
-    pub fn close(self: &Arc<Self>, course: &str, session: Option<String>) {
+    /// Supprime un parcours : ses pages se débranchent, sa session s'efface. Une réponse ou un résumé en cours va à son terme sans
+    /// personne, pour que ce qu'il coûte soit compté ; la session attend cette fin pour disparaître. Rend les voix à effacer, ou
+    /// `None` s'il n'est pas à cette personne.
+    pub fn remove(self: &Arc<Self>, person: i64, course: &str) -> store::Result<Option<Vec<String>>> {
+        // Sous le même verrou que tout ce qui s'y ajoute : personne n'y écrit, ni ne s'y branche, pendant qu'il disparaît.
         let mut rooms = self.rooms();
+        let Some(Removed { session, recordings }) = self.store.remove_course(person, course)? else { return Ok(None) };
         let room = rooms.open.remove(course);
-        let Some(session) = session else { return };
+        if let Some(session) = session {
+            self.erase(&mut rooms, session, room);
+        }
+        Ok(Some(recordings))
+    }
+
+    /// Efface la session d'un parcours supprimé, une fois que plus rien ne s'en sert.
+    fn erase(self: &Arc<Self>, rooms: &mut Rooms, session: String, room: Option<Room>) {
         let Some(Room { session: held, .. }) = room else { return self.tutor.forget(&session) };
         rooms.erasing += 1;
         let classroom = self.clone();

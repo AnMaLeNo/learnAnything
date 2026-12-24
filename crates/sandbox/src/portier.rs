@@ -1,7 +1,7 @@
 //! La doublure de portier : son API locale, en HTTP sur un socket Unix.
 //!
-//! Le cookie `qui=<prénom>` dit qui est là ; [`OWNER`] est la propriétaire. Comme le vrai, une session ne vaut que pour le nom
-//! d'hôte où elle a été ouverte : ici, [`HOST`].
+//! Le cookie [`COOKIE`] porte un prénom, qui dit qui est là ; [`OWNER`] est la propriétaire. Comme le vrai, une session ne vaut
+//! que pour le nom d'hôte où elle a été ouverte : ici, [`HOST`].
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,6 +18,8 @@ use tokio::net::UnixListener;
 
 /// Le nom d'hôte de l'appli.
 pub const HOST: &str = "learn.exemple.com";
+/// Le cookie qu'il pose dans le navigateur.
+pub const COOKIE: &str = "portier_app";
 /// Où l'on invite des gens.
 pub const FRONT: &str = "https://auth.exemple.com";
 /// Le prénom de la propriétaire.
@@ -76,7 +78,8 @@ async fn session(State(door): State<Arc<Door>>, Json(shown): Json<Shown>) -> Res
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "la base est verrouillée" })))
             .into_response();
     }
-    let name = shown.cookie.split(';').find_map(|pair| pair.trim().strip_prefix("qui="));
+    let mut cookies = shown.cookie.split(';').filter_map(|pair| pair.trim().split_once('='));
+    let name = cookies.find_map(|(name, value)| (name == COOKIE).then_some(value));
     match name.filter(|name| !name.is_empty() && shown.hote == HOST) {
         Some(name) => Json(json!({ "email": email(name), "proprietaire": name == OWNER })).into_response(),
         None => {

@@ -2,9 +2,11 @@
 
 use sandbox::World;
 use sandbox::claude_code::script::{Rule, Step};
+use sandbox::gemini::Reply;
 use serde_json::{Value, json};
+use tokio::task::JoinSet;
 
-use crate::{told, world};
+use crate::{now, once_free, told, world};
 
 /// Règle les limites de tout le monde.
 async fn limit(world: &World, tutor: f64, dictation: f64) {
@@ -98,6 +100,84 @@ async fn une_personne_n_a_que_deux_reponses_a_la_fois() {
     assert_eq!(told(&lea.discussion(&third).await)[1..3], ["learner : panne", "learner : Et moi ?"]);
 }
 
+#[tokio::test]
+async fn de_vingt_parcours_demandes_d_un_coup_deux_s_ouvrent() {
+    let world = world().await;
+    let lea = world.visitor("lea");
+    let gate = world.gate("suite");
+    world.claude.play([Rule::always([Step::begin("Je com"), gate.step(), Step::say("mence.")])]);
+    let mut asked = JoinSet::new();
+    for _ in 0..20 {
+        let lea = lea.clone();
+        asked.spawn(
+            async move { lea.post("/api/courses", json!({ "goal": "Compter", "language": "fr" })).await.status },
+        );
+    }
+    let mut statuses = asked.join_all().await;
+    statuses.sort_unstable();
+    assert_eq!(statuses, [vec![201; 2], vec![409; 18]].concat());
+    assert_eq!(lea.courses().await.len(), 2);
+    gate.open();
+}
+
+/// Sinon, créer et supprimer en boucle passerait sous la limite du mois.
+#[tokio::test]
+async fn supprimer_un_parcours_ne_libere_sa_place_qu_a_la_fin_de_la_reponse() {
+    let world = world().await;
+    let lea = world.visitor("lea");
+    let gate = world.gate("suite");
+    world.claude.play([Rule::always([Step::begin("Je com"), gate.step(), Step::say("prends.")])]);
+    let create = async || lea.post("/api/courses", json!({ "goal": "Compter", "language": "fr" })).await;
+    let first = create().await.ok()["id"].as_str().unwrap().to_owned();
+    create().await.ok();
+    lea.delete(&format!("/api/courses/{first}")).await.ok();
+    create().await.refused(409, "busy");
+    gate.open();
+    once_free(create).await.ok();
+}
+
+/// Chaque Claude Code prend quelques centaines de mégaoctets : au-delà, les réponses attendent leur tour.
+#[tokio::test]
+async fn six_claude_tournent_a_la_fois_au_plus() {
+    let world = world().await;
+    let gate = world.gate("suite");
+    world.claude.play([Rule::always([Step::begin("Je "), gate.step(), Step::say("commence.")])]);
+    let people = ["lea", "noe", "ines", "samir", "zoe"].map(|name| world.visitor(name));
+    for person in people.iter().chain(&people) {
+        person.post("/api/courses", json!({ "goal": "Compter", "language": "fr" })).await.ok();
+    }
+    world.until("six Claude sont là", || world.claude.running() == 6).await;
+    gate.open();
+    for person in &people {
+        for course in person.courses().await {
+            person.live(course["id"].as_str().unwrap()).await.answered().await;
+        }
+    }
+    let among: Vec<usize> = world.claude.calls().iter().map(|call| call.among).collect();
+    assert_eq!((among.len(), among.iter().max()), (10, Some(&6)), "tous ont répondu, jamais plus de six ensemble");
+}
+
+/// Un tuteur à qui l'on demande cent choses à la suite prendrait tout le compte dans une seule réponse.
+#[tokio::test]
+async fn une_reponse_qui_coute_trop_s_arrete_et_se_compte() {
+    let world = world().await;
+    let lea = world.visitor("lea");
+    let course = lea.learns("Compter").await;
+    let notions = (1..=10).map(|rank| Step::create(&format!("Chose {rank}"), "Voilà ce que c'est."));
+    world.claude.play([Rule::on("dix choses", notions).costing(10.0)]);
+    lea.tells(&course, "Enregistre dix choses.").await;
+    let discussion = told(&lea.discussion(&course).await);
+    let learned = discussion.iter().filter(|line| line.starts_with("learned")).count();
+    assert!((1..10).contains(&learned), "ce qui est fait le reste, et la suite n'a pas lieu : {discussion:?}");
+    assert!(discussion.last().unwrap().starts_with("failure"));
+    let dollars = row(&world, "lea@exemple.com").await["dollars"].as_f64().unwrap();
+    assert!((dollars - 0.02 - learned as f64).abs() < 1e-9, "{learned} choses à un dollar : {dollars}");
+    // La session se reprend : c'est cette réponse-là qui était trop longue, pas la discussion.
+    lea.tells(&course, "Une seule, alors.").await;
+    assert!(world.claude.last_call().options.resume);
+    assert_eq!(lea.courses().await[0]["awaiting"], "learner");
+}
+
 /// Claude Code donne aussi le coût de toute la session : le compter à chaque message ferait payer plusieurs fois.
 #[tokio::test]
 async fn un_tour_ne_coute_que_ce_qu_il_a_coute() {
@@ -126,6 +206,35 @@ async fn a_sa_limite_de_dictee_on_ecrit_au_clavier() {
     lea.dictate(&course, b"une voix", None).await.refused(429, "dictation-limit");
     assert_eq!(world.gemini.asked().len(), 1, "la voix refusée n'est pas partie chez Gemini");
     lea.tells(&course, "Au clavier.").await;
+}
+
+/// Google en accepte un certain nombre par jour, de tout le monde ensemble : une seule personne ne les prend pas toutes.
+#[tokio::test]
+async fn deux_cents_dictees_par_jour_meme_ratees() {
+    let world = world().await;
+    let (lea, ada) = (world.visitor("lea"), world.owner());
+    let (course, hers) = (lea.learns("Compter").await, ada.learns("Compter").await);
+    let month = jiff::ZonedDateTime::now().strftime("%Y-%m").to_string();
+    // Chacune en a fait 199 aujourd'hui, et autant avant-hier.
+    for at in [now(), now() - 48 * 3_600_000] {
+        let dictations = "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 199)
+            INSERT INTO expenses (person, at, month, what) SELECT people.id, ?, ?, 'dictation' FROM n, people";
+        world.database().execute(dictations, (at, &month)).unwrap();
+    }
+    world.gemini.replies(Reply::Broken);
+    lea.dictate(&course, b"une voix", None).await.refused(503, "dictation-failed");
+    // Supprimer le parcours où elle a dicté ne remet pas le compte à zéro.
+    assert_eq!(lea.delete(&format!("/api/courses/{course}")).await.status, 204);
+    let other = lea.learns("Lire").await;
+    world.gemini.hears("Bonjour.", 1.0);
+    lea.dictate(&other, b"une voix", None).await.refused(429, "dictation-limit");
+    let dictation = lea.get("/api/me").await.ok()["dictation"].clone();
+    assert_eq!(dictation["state"], "paused", "le micro le dit avant qu'on parle");
+    let back_in = dictation["backAt"].as_i64().unwrap() - now();
+    assert!((86_300_000..=86_400_000).contains(&back_in), "dans un jour, pas dans {back_in} ms");
+    for _ in 0..2 {
+        ada.dictate(&hers, b"une voix", None).await.ok();
+    }
 }
 
 #[tokio::test]

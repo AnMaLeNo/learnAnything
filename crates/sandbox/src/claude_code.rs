@@ -13,8 +13,9 @@ mod stream;
 pub mod teaching;
 mod transcript;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
@@ -33,6 +34,8 @@ pub const VERSION: &str = "2.1.358";
 
 /// La demande de résumer la session.
 const COMPACT: &str = "/compact";
+/// Sans ces deux-là, le vrai joint au message le contenu de tout fichier que la personne y nomme par `@/chemin`.
+const SWITCHES: [&str; 2] = ["CLAUDE_CODE_DISABLE_ATTACHMENTS", "CLAUDE_CODE_DISABLE_FILE_MENTIONS"];
 /// Le vrai se résume 33 000 jetons avant que sa fenêtre soit pleine.
 const MARGIN: u64 = 33_000;
 /// Ce qui reste d'une session résumée, en jetons.
@@ -47,8 +50,12 @@ pub struct Call {
     /// Ce qu'il a reçu sur son entrée.
     pub message: String,
     pub system_prompt: String,
+    /// Où sont ses outils, avec le jeton du tour.
+    pub mcp: Value,
     pub environment: BTreeMap<String, String>,
     pub folder: PathBuf,
+    /// Combien tournaient à ce moment-là, lui compris.
+    pub among: usize,
 }
 
 /// La doublure vue par un essai : son dossier de réglages.
@@ -96,8 +103,8 @@ impl Double {
         serde_json::from_slice(&written).unwrap()
     }
 
-    /// Les identifiants des sessions qu'elle garde.
-    pub fn sessions(&self) -> Vec<String> {
+    /// Les identifiants des sessions dont il reste quelque chose.
+    pub fn sessions(&self) -> BTreeSet<String> {
         let name = |file: PathBuf| Some(file.file_stem()?.to_str()?.to_owned());
         transcript::all(&self.home).into_iter().filter_map(name).collect()
     }
@@ -128,6 +135,24 @@ impl Double {
         sessions.map(|session| session.written()).collect::<Vec<_>>().join("\n\n")
     }
 
+    /// Ce qu'elle a dit coûter, tous ses lancements ensemble, en dollars.
+    pub fn spent(&self) -> f64 {
+        let costs = std::fs::read_to_string(self.home.join("fake-claude.costs")).unwrap_or_default();
+        costs.lines().map(|cost| cost.parse::<f64>().unwrap()).sum()
+    }
+
+    /// Combien tournent en ce moment. Tué, un processus laisse sa marque : on regarde s'il vit encore.
+    pub fn running(&self) -> usize {
+        let marks = std::fs::read_dir(self.running_marks()).into_iter().flatten().flatten();
+        let command =
+            |mark: std::fs::DirEntry| std::fs::read(Path::new("/proc").join(mark.file_name()).join("cmdline"));
+        marks.filter_map(|mark| command(mark).ok()).filter(|command| !command.is_empty()).count()
+    }
+
+    fn running_marks(&self) -> PathBuf {
+        self.home.join("fake-claude.running")
+    }
+
     /// Fait disparaître toutes ses sessions, comme un historique qu'on efface.
     pub fn forget(&self) {
         std::fs::remove_dir_all(self.home.join("projects")).unwrap();
@@ -144,23 +169,61 @@ pub fn main() -> ExitCode {
     })
 }
 
+/// La marque d'un Claude qui tourne : elle s'efface quand il a fini.
+struct Mark(PathBuf);
+
+impl Mark {
+    fn leave(double: &Double) -> std::io::Result<Self> {
+        std::fs::create_dir_all(double.running_marks())?;
+        let mark = double.running_marks().join(std::process::id().to_string());
+        std::fs::write(&mark, "")?;
+        Ok(Self(mark))
+    }
+}
+
+impl Drop for Mark {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Refuse de tourner si le message d'une personne pouvait lui faire lire la machine.
+fn blinded(environment: &BTreeMap<String, String>) -> Result<()> {
+    for name in SWITCHES {
+        ensure!(environment.get(name).is_some_and(|on| on == "1"), "il manque {name} : une personne lirait la machine");
+    }
+    Ok(())
+}
+
+/// Le contenu d'un fichier que personne d'autre ne doit pouvoir lire.
+fn secret(path: &Path) -> Result<Value> {
+    let read = || format!("Invalid MCP configuration: {}", path.display());
+    let mode = std::fs::metadata(path).with_context(read)?.permissions().mode();
+    ensure!(mode & 0o077 == 0, "{} porte un jeton, et d'autres peuvent le lire ({mode:o})", path.display());
+    serde_json::from_slice(&std::fs::read(path)?).with_context(read)
+}
+
 fn run(args: &[String]) -> Result<ExitCode> {
     let options = Options::read(args).map_err(anyhow::Error::msg)?;
+    let environment = std::env::vars().collect();
+    blinded(&environment)?;
     let config = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
     let home =
         config.or_else(|| Some(std::env::home_dir()?.join(".claude"))).context("ni CLAUDE_CONFIG_DIR ni HOME")?;
     let double = Double { home: home.clone() };
     let mut message = String::new();
     std::io::stdin().read_to_string(&mut message)?;
+    let _mark = Mark::leave(&double)?;
     let call = Call {
         message,
         system_prompt: std::fs::read_to_string(&options.system_prompt_file)
             .with_context(|| format!("System prompt file not found: {}", options.system_prompt_file.display()))?,
-        environment: std::env::vars().collect(),
+        mcp: secret(&options.mcp_config)?,
+        environment,
         folder: std::env::current_dir()?,
+        among: double.running(),
         options,
     };
-    std::fs::create_dir_all(&home)?;
     let mut journal = std::fs::File::options().create(true).append(true).open(double.journal())?;
     journal.write_all(format!("{}\n", serde_json::to_string(&call)?).as_bytes())?;
 
@@ -207,18 +270,21 @@ enum End {
     Done,
     /// Refusé par l'API : le genre, le code, les mots.
     Refused(&'static str, u16, String),
+    Declined,
+    /// Il a coûté plus que permis : ce tant, en dollars.
+    TooExpensive(f64),
     Crashed(String),
 }
 
 impl Turn {
     fn new(double: Double, call: Call, transcript: Transcript, script: &Script) -> Result<Self> {
         let said = script::said(&call.message);
-        let compacting = said == COMPACT;
+        let compacting = call.message == COMPACT && call.options.slash_commands;
         let suits = |rule: &&Rule| {
             // Une règle qui vaut pour tout ne vaut pas pour un résumé : il n'a pas de réponse.
             rule.suits(&said, &call.system_prompt)
                 && (!compacting || rule.message.as_deref() == Some(COMPACT))
-                && !(rule.once && transcript.heard() == Some(call.message.as_str()))
+                && !(rule.once && transcript.heard().is_some_and(|heard| script::said(heard) == said))
         };
         let written = transcript.written();
         let ordinary = || Rule::always([Step::Say(teaching::ordinary(&said, &written))]);
@@ -227,8 +293,8 @@ impl Turn {
             rule.steps = vec![Step::Say(teaching.answer(&said, &written))];
         }
 
-        let server = mcp::server_name(&call.options.mcp)?.to_owned();
-        let mcp = if rule.mcp_failed { None } else { Mcp::connect(&call.options.mcp["mcpServers"][&server]).ok() };
+        let server = mcp::server_name(&call.mcp)?.to_owned();
+        let mcp = if rule.mcp_failed { None } else { Mcp::connect(&call.mcp["mcpServers"][&server]).ok() };
         if let Some(mcp) = &mcp {
             std::fs::write(double.home.join("fake-claude.tools.json"), serde_json::to_vec(&mcp.tools)?)?;
         }
@@ -242,20 +308,35 @@ impl Turn {
     }
 
     fn play(mut self) -> Result<ExitCode> {
-        if self.call.message.trim() == COMPACT {
+        if self.call.message == COMPACT && self.call.options.slash_commands {
             return self.compact_on_demand();
         }
+        if !self.rule.raw.is_empty() {
+            self.rule.raw.iter().for_each(|line| println!("{line}"));
+            return Ok(ExitCode::SUCCESS);
+        }
         self.introduce();
+        if self.call.message.starts_with('/') {
+            return self.answer_alone();
+        }
         let mut cost = self.rule.cost.unwrap_or(COST);
         if self.transcript.context() + MARGIN > self.call.options.autocompact {
             self.compact("auto")?;
             cost += COST;
         }
         self.transcript.add(json!({ "type": "user", "message": { "role": "user", "content": self.call.message } }))?;
+        let steps = std::mem::take(&mut self.rule.steps);
+        let (share, mut spent) = (cost / steps.len().max(1) as f64, 0.0);
         let mut end = End::Done;
-        for step in std::mem::take(&mut self.rule.steps) {
+        for step in steps {
             end = self.step(step)?;
+            spent += share;
             if !matches!(end, End::Done) {
+                break;
+            }
+            // Comme le vrai, il ne compte qu'une fois l'étape finie : ce qui est dit est dit.
+            if spent > self.call.options.budget {
+                end = End::TooExpensive(spent);
                 break;
             }
         }
@@ -266,11 +347,28 @@ impl Turn {
                 Ok(ExitCode::SUCCESS)
             }
             End::Refused(kind, status, text) => {
-                self.stream.api_error(kind, status, &text);
+                self.stream.api_error(kind, Some(status), &text);
                 self.said = text;
                 self.finish(
                     0.0,
                     json!({ "is_error": true, "api_error_status": status, "terminal_reason": "api_error" }),
+                )?;
+                Ok(ExitCode::FAILURE)
+            }
+            End::Declined => {
+                self.said = "API Error: Claude can't help with this. Start a new session to continue.".into();
+                self.stream.close("refusal");
+                self.stream.api_error("invalid_request", None, &self.said);
+                self.finish(cost, json!({ "stop_reason": "refusal" }))?;
+                Ok(ExitCode::SUCCESS)
+            }
+            End::TooExpensive(spent) => {
+                self.stream.close("end_turn");
+                let why = format!("Reached maximum budget (${})", self.call.options.budget);
+                self.finish(
+                    spent,
+                    json!({ "subtype": "error_max_budget_usd", "is_error": true, "errors": [why], "result": null,
+                    "terminal_reason": "budget_exhausted" }),
                 )?;
                 Ok(ExitCode::FAILURE)
             }
@@ -279,6 +377,15 @@ impl Turn {
                 Ok(ExitCode::from(3))
             }
         }
+    }
+
+    /// Une commande de Claude Code : il répond lui-même, et le modèle n'en saura rien.
+    fn answer_alone(&mut self) -> Result<ExitCode> {
+        let command = self.call.message.split_whitespace().next().unwrap_or_default();
+        self.said = format!("{command} isn't available in this environment.");
+        self.stream.whole(&self.said);
+        self.finish(0.0, json!({ "num_turns": 0 }))?;
+        Ok(ExitCode::SUCCESS)
     }
 
     /// L'évènement `init` : de quoi le tuteur dispose.
@@ -308,13 +415,21 @@ impl Turn {
                 self.write(json!([{ "type": "text", "text": self.said }]))?;
             }
             Step::Begin(text) => self.stream.begin(&text),
+            Step::Whole(text) => {
+                self.stream.whole(&text);
+                self.write(json!([{ "type": "text", "text": text }]))?;
+                self.said = text;
+            }
+            Step::Again => self.stream.again(),
             Step::Call { tool, input } => self.use_tool(&tool, &input)?,
             Step::Wait(milliseconds) => std::thread::sleep(Duration::from_millis(milliseconds)),
             Step::WaitFor(file) => self.wait_for(&file)?,
             Step::Crash(why) => return Ok(End::Crashed(why)),
             Step::ApiError { status, text } => {
-                return Ok(End::Refused("server_error", status, format!("API Error: {status} {text}")));
+                let kind = if (400..500).contains(&status) { "invalid_request" } else { "server_error" };
+                return Ok(End::Refused(kind, status, format!("API Error: {status} {text}")));
             }
+            Step::Declined => return Ok(End::Declined),
             Step::UsageLimit { resets_at } => {
                 self.stream.exhausted(resets_at);
                 let back = jiff::Timestamp::from_second(resets_at)?.strftime("%-I:%M%P");
@@ -371,6 +486,8 @@ impl Turn {
     }
 
     fn finish(&mut self, cost: f64, details: Value) -> Result<()> {
+        let mut costs = std::fs::File::options().create(true).append(true).open(self.home.join("fake-claude.costs"))?;
+        costs.write_all(format!("{cost}\n").as_bytes())?;
         let total = self.transcript.spent() + cost;
         self.transcript.add(json!({ "type": "cost-state", "totalCostUSD": total }))?;
         self.stream.result(&self.said, cost, total, details);
@@ -380,7 +497,6 @@ impl Turn {
     // --- Se résumer -------------------------------------------------------------------------------------------------------------------
 
     fn compact_on_demand(mut self) -> Result<ExitCode> {
-        ensure!(self.call.options.slash_commands, "Unknown command: {COMPACT}");
         for step in std::mem::take(&mut self.rule.steps) {
             match step {
                 Step::Wait(_) | Step::WaitFor(_) => drop(self.step(step)?),
@@ -408,6 +524,7 @@ impl Turn {
         if trigger == "manual" {
             self.introduce();
         }
+        self.transcript.set_aside()?;
         let after = before.min(SUMMARY);
         self.stream.event(json!({ "type": "system", "subtype": "compact_boundary",
             "compact_metadata": { "trigger": trigger, "pre_tokens": before, "post_tokens": after } }));
@@ -437,4 +554,19 @@ impl Turn {
 /// À peu près ce qu'un texte pèse, en jetons.
 fn tokens(text: &str) -> u64 {
     text.len() as u64 / 4
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elle_refuse_de_tourner_si_une_personne_pouvait_lire_la_machine() {
+        let with = |names: &[&str]| names.iter().map(|name| ((*name).to_owned(), "1".to_owned())).collect();
+        assert!(blinded(&with(&SWITCHES)).is_ok());
+        for missing in SWITCHES {
+            let others: Vec<&str> = SWITCHES.into_iter().filter(|name| *name != missing).collect();
+            assert!(blinded(&with(&others)).unwrap_err().to_string().contains(missing));
+        }
+    }
 }

@@ -1,5 +1,8 @@
 //! Les parcours : en créer, en modifier, en supprimer.
 
+use std::path::PathBuf;
+
+use sandbox::World;
 use sandbox::claude_code::script::{Rule, Step};
 use serde_json::json;
 
@@ -33,6 +36,8 @@ async fn un_parcours_sans_objectif_ou_mal_rempli_est_refuse() {
     ] {
         lea.post("/api/courses", wrong).await.refused(400, "invalid");
     }
+    let endless = json!({ "goal": "x".repeat(2_000_000), "language": "fr" });
+    lea.post("/api/courses", endless).await.refused(413, "invalid");
     assert!(lea.courses().await.is_empty() && world.claude.calls().is_empty());
 }
 
@@ -97,6 +102,15 @@ async fn supprimer_un_parcours_efface_tout_sauf_ce_qu_il_a_coute() {
     let before = consumed().await;
     assert!(before.0 > 0.0 && before.1 > 0.0);
     assert_eq!((world.recordings().len(), world.claude.sessions().len()), (2, 2));
+    // À côté d'une conversation, Claude Code range sous le même nom d'autres copies de ce qui s'y est dit.
+    let session: String =
+        world.database().query_row("SELECT session FROM courses WHERE id = ?", [&course], |row| row.get(0)).unwrap();
+    let beside = world.claude.folder(&world.claude.last_call().folder).join(&session);
+    std::fs::create_dir_all(beside.join("tool-results")).unwrap();
+    std::fs::write(beside.join("tool-results/message.txt"), "Un.").unwrap();
+    for ending in ["jsonl.superseded-1798140000000", "orphaned-1798140000000-a1.jsonl"] {
+        std::fs::write(beside.with_extension(ending), "Un.").unwrap();
+    }
     let notion = lea.get("/api/notions").await.ok()[0]["id"].clone();
     let mut page = lea.live(&course).await;
     page.next().await;
@@ -110,26 +124,57 @@ async fn supprimer_un_parcours_efface_tout_sauf_ce_qu_il_a_coute() {
     let notions = lea.get("/api/notions").await.ok();
     assert!(notions.as_array().unwrap().iter().all(|notion| notion["course"] == kept));
     // Ni voix, ni session : seulement celles de l'autre parcours.
-    assert_eq!((world.recordings().len(), world.claude.sessions().len()), (1, 1));
+    assert_eq!(world.recordings().len(), 1);
+    world.until("sa session est effacée", || world.claude.sessions().len() == 1).await;
     assert_eq!(consumed().await, before);
     lea.tells(&kept, "Et ici ?").await;
 }
 
+/// Une base garde ses pages effacées, et son journal les dernières écrites : ce qu'elle a confié au tuteur s'y lirait encore.
 #[tokio::test]
-async fn supprimer_un_parcours_pendant_une_reponse_n_en_laisse_rien() {
+async fn d_un_parcours_supprime_plus_un_mot_ne_se_lit_dans_les_fichiers() {
+    let mut world = world().await;
+    let lea = world.visitor("lea");
+    let (course, kept) = (lea.learns("Compter").await, lea.learns("Lire").await);
+    let secret = "N'en parle à personne.";
+    lea.tells(&course, secret).await;
+    let files = |world: &World| {
+        let files = std::fs::read_dir(&world.config.data).unwrap().flatten().map(|file| file.path());
+        let holds = |file: &PathBuf| {
+            std::fs::read(file).is_ok_and(|bytes| bytes.windows(secret.len()).any(|part| part == secret.as_bytes()))
+        };
+        files.filter(holds).collect::<Vec<_>>()
+    };
+    assert!(!files(&world).is_empty());
+    assert_eq!(lea.delete(&format!("/api/courses/{course}")).await.status, 204);
+    assert_eq!(files(&world), Vec::<PathBuf>::new());
+    lea.tells(&kept, "Et ici ?").await;
+    world.stop().await;
+    assert_eq!(files(&world), Vec::<PathBuf>::new());
+}
+
+/// La réponse finit sans personne, pour que son coût soit compté : la supprimer ne la rend pas gratuite.
+#[tokio::test]
+async fn un_parcours_supprime_pendant_une_reponse_ne_laisse_que_ce_qu_elle_a_coute() {
     let world = world().await;
     let lea = world.visitor("lea");
-    let gate = world.gate("jamais");
-    world.claude.play([Rule::always([Step::begin("Je com"), gate.step(), Step::say("prends.")])]);
+    let gate = world.gate("suite");
+    world.claude.play([Rule::always([Step::begin("Je com"), gate.step(), Step::say("prends.")]).costing(0.5)]);
     let opening = lea.post("/api/courses", json!({ "goal": "Compter", "language": "fr" })).await.ok();
     let course = opening["id"].as_str().unwrap();
     let mut page = lea.live(course).await;
     page.hears("Je com").await;
     assert_eq!(world.claude.sessions().len(), 1);
 
+    // Tout de suite : ni la personne ni la page n'attendent la fin.
     assert_eq!(lea.delete(&format!("/api/courses/{course}")).await.status, 204);
+    assert_eq!(page.next().await, None);
     assert!(lea.courses().await.is_empty());
-    world.until("la session de ce parcours est effacée", || world.claude.sessions().is_empty()).await;
+    let dollars = async || world.owner().get("/api/admin").await.ok()["people"][1]["dollars"].clone();
+    assert_eq!((world.claude.running(), dollars().await), (1, json!(0.0)));
+    gate.open();
+    world.until("sa session est effacée", || world.claude.sessions().is_empty()).await;
+    assert_eq!(dollars().await, 0.5);
 }
 
 #[tokio::test]

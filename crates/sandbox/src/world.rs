@@ -154,9 +154,9 @@ impl World {
 
     /// L'arrête net : rien ne finit, ce qui courait est perdu.
     pub fn cut(&mut self) {
-        if let Some(server) = self.server.take() {
-            server.runtime.shutdown_background();
-        }
+        let Some(Server { runtime, .. }) = self.server.take() else { return };
+        // Depuis un autre fil : un runtime ne s'éteint pas de l'intérieur d'un autre. Au retour, tous ses Claude sont tués.
+        let _ = std::thread::spawn(move || runtime.shutdown_timeout(PATIENCE)).join();
     }
 
     // --- Autour ---------------------------------------------------------------------------------------------------------------------
@@ -206,6 +206,11 @@ impl World {
 impl Drop for World {
     fn drop(&mut self) {
         self.cut();
+        // Un Claude tué met un instant à mourir. S'il écrivait encore, le dossier ne s'effacerait pas en entier.
+        let end = Instant::now() + Duration::from_secs(1);
+        while self.claude.running() > 0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         if std::thread::panicking() {
             for (rank, call) in self.claude.calls().iter().enumerate() {
                 let how = if call.options.resume { "--resume" } else { "--session-id" };

@@ -7,6 +7,12 @@ services:
     restart: unless-stopped
     # À l'arrêt, les réponses en cours vont au bout : le programme leur laisse cent secondes.
     stop_grace_period: 2m
+    # Chaque réponse lance un Claude Code de quelques centaines de mégaoctets, six au plus : si la mémoire manque un jour, que
+    # ce ne soit qu'ici, pas à toute la machine. (Sans effet sur un Raspberry Pi, dont le noyau ne compte pas la mémoire.)
+    mem_limit: 4g
+    # Une page ouverte tient une connexion, et Docker n'en laisse que 1 024 à la fois.
+    ulimits:
+      nofile: 65536
     env_file:
       - path: .env
         required: false

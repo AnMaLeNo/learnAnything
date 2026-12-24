@@ -16,7 +16,10 @@ pub struct Options {
     pub settings: Value,
     /// La fenêtre, en jetons : la session se résume d'elle-même un peu avant de l'atteindre.
     pub autocompact: u64,
-    pub mcp: Value,
+    /// Le fichier qui dit où sont ses outils, avec le jeton du tour.
+    pub mcp_config: PathBuf,
+    /// Ce qu'un tour peut coûter, en dollars : au-delà, il s'arrête.
+    pub budget: f64,
     pub allowed_tools: Vec<String>,
     /// Faux avec `--disable-slash-commands` : `/compact` est alors refusé.
     pub slash_commands: bool,
@@ -35,13 +38,14 @@ const FLAGS: [&str; 6] = [
     "--strict-mcp-config",
     "--disable-slash-commands",
 ];
-const VALUES: [&str; 10] = [
+const VALUES: [&str; 11] = [
     "--output-format",
     "--system-prompt-file",
     "--system-prompt-snapshot",
     "--setting-sources",
     "--settings",
     "--autocompact",
+    "--max-budget-usd",
     "--model",
     "--effort",
     "--session-id",
@@ -93,7 +97,8 @@ impl Options {
             system_prompt_file: value("--system-prompt-file")?.into(),
             settings: json_or_file(&value("--settings")?)?,
             autocompact: value("--autocompact")?.parse().map_err(|_| "--autocompact attend un nombre de jetons")?,
-            mcp: json_or_file(&value("--mcp-config")?)?,
+            mcp_config: only_a_file(&value("--mcp-config")?)?,
+            budget: value("--max-budget-usd")?.parse().map_err(|_| "--max-budget-usd attend des dollars")?,
             allowed_tools: value("--allowedTools")?.split([',', ' ']).map(String::from).collect(),
             slash_commands: !given.contains_key("--disable-slash-commands"),
             model: value("--model")?,
@@ -156,6 +161,14 @@ fn json_or_file(given: &str) -> Result<Value, String> {
     serde_json::from_str(&written).map_err(|why| format!("configuration illisible : {why}"))
 }
 
+/// Le vrai prendrait aussi la configuration elle-même. Mais elle porte un jeton, et toute la machine lit la liste des processus.
+fn only_a_file(given: &str) -> Result<PathBuf, String> {
+    if given.trim_start().starts_with('{') {
+        return Err("--mcp-config attend un fichier : sur la ligne de commande, le jeton du tour se lirait".into());
+    }
+    Ok(given.into())
+}
+
 fn is_uuid(id: &str) -> bool {
     let lengths: Vec<usize> = id.split('-').map(str::len).collect();
     lengths == [8, 4, 4, 4, 12] && id.chars().all(|c| c == '-' || c.is_ascii_hexdigit())
@@ -185,12 +198,14 @@ pub(super) mod tests {
             r#"{"hooks":{}}"#,
             "--autocompact",
             "183000",
+            "--max-budget-usd",
+            "3",
             "--no-chrome",
             "--tools",
             "",
             "--strict-mcp-config",
             "--mcp-config",
-            r#"{"mcpServers":{}}"#,
+            "/tmp/outils.json",
             "--allowedTools",
             "mcp__cours",
             "--disable-slash-commands",
@@ -208,7 +223,7 @@ pub(super) mod tests {
     fn l_appel_attendu_se_lit() {
         let options = Options::read(&a_call(["--resume", SESSION])).unwrap();
         assert_eq!((options.model_id(), options.resume, options.slash_commands), ("claude-opus-5-6", true, false));
-        assert_eq!(options.autocompact, 183_000);
+        assert_eq!((options.autocompact, options.budget), (183_000, 3.0));
         assert!(options.allows("mcp__cours__creer_notion"));
         assert!(!options.allows("mcp__cours_bis__creer_notion") && !options.allows("Bash"));
     }
@@ -229,6 +244,14 @@ pub(super) mod tests {
         let tools = open.iter().position(|arg| arg == "--tools").unwrap();
         open[tools + 1] = "Bash".into();
         assert!(Options::read(&open).unwrap_err().contains("--tools vaut « Bash »"));
+    }
+
+    #[test]
+    fn le_jeton_du_tour_ne_passe_pas_par_la_ligne_de_commande() {
+        let mut open = a_call(["--session-id", SESSION]);
+        let configuration = open.iter().position(|arg| arg == "--mcp-config").unwrap();
+        open[configuration + 1] = r#"{"mcpServers":{}}"#.into();
+        assert!(Options::read(&open).unwrap_err().contains("--mcp-config attend un fichier"));
     }
 
     #[test]

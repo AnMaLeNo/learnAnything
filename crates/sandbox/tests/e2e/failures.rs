@@ -24,6 +24,7 @@ async fn failure(lea: &Visitor, course: &str) -> Value {
     for jargon in ["Claude Code", "API", "MCP", "401", "429", "500", "error", "jeton", "session"] {
         assert!(!text.contains(jargon), "« {jargon} » n'est pas un mot pour elle : {text}");
     }
+    assert!(!text.contains(char::is_numeric), "une heure écrite serait fausse le lendemain : {text}");
     last
 }
 
@@ -65,8 +66,9 @@ async fn une_panne_au_milieu_d_un_message_n_en_garde_pas_la_moitie() {
     assert_eq!(told(&lea.discussion(&course).await)[1..], ["learner : Cinq.", "tutor : Je comprends."]);
 }
 
+/// La notion s'est enregistrée pendant qu'il écrivait. Son message, coupé, n'est pas gardé : il le refait.
 #[tokio::test]
-async fn ce_qui_etait_acquis_avant_la_panne_le_reste_et_la_suite_se_relance() {
+async fn une_notion_acquise_avant_la_panne_le_reste_et_ne_s_enregistre_pas_deux_fois() {
     let world = world().await;
     let lea = world.visitor("lea");
     let course = lea.learns("Compter").await;
@@ -74,10 +76,40 @@ async fn ce_qui_etait_acquis_avant_la_panne_le_reste_et_la_suite_se_relance() {
     world.claude.play([Rule::always([Step::begin(cut), Step::crash("boum")])]);
     lea.tells(&course, "Cinq.").await;
     failure(&lea, &course).await;
-    world.claude.play([Rule::always([Step::say("## Notion 2\n\nUne explication.")])]);
+    let learned = lea.get("/api/notions").await.ok();
+    assert_eq!((learned.as_array().unwrap().len(), &learned[0]["title"]), (1, &json!("Notion 1")));
+
+    world.claude.play([Rule::always([Step::begin(cut), Step::say("cation.")])]);
     lea.retry(&course).await.ok();
     lea.live(&course).await.answered().await;
-    let expected = ["learner : Cinq.", "tutor : Juste.", "learned : Notion 1", "tutor : ## Notion 2"];
+    assert_eq!(told(&lea.discussion(&course).await)[1..], ["learner : Cinq.", "tutor : Juste."]);
+    assert_eq!(lea.get("/api/notions").await.ok(), learned);
+    lea.tells(&course, "Et après ?").await;
+    assert_eq!(world.claude.last_call().message, "Et après ?", "rien à lui signaler");
+}
+
+/// Ce message-là était fini : il reste, et la suite ne doit pas le redire.
+#[tokio::test]
+async fn relance_apres_un_message_fini_le_tuteur_sait_ce_qui_a_deja_ete_lu() {
+    let world = world().await;
+    let lea = world.visitor("lea");
+    let course = lea.learns("Compter").await;
+    let steps = [Step::say("Juste : il reste 32 visiteurs."), Step::create("Addition", "2 + 3"), Step::crash("boum")];
+    world.claude.play([Rule::always(steps)]);
+    lea.tells(&course, "Trente-deux.").await;
+    failure(&lea, &course).await;
+    world.claude.play([Rule::always([Step::say("## Notion 2")])]);
+    lea.retry(&course).await.ok();
+    lea.live(&course).await.answered().await;
+    let message = world.claude.last_call().message;
+    assert_eq!(said(&message), "", "la personne n'a rien écrit de plus");
+    assert!(message.contains("Juste : il reste 32 visiteurs."), "{message}");
+    let expected = [
+        "learner : Trente-deux.",
+        "tutor : Juste : il reste 32 visiteurs.",
+        "learned : Addition",
+        "tutor : ## Notion 2",
+    ];
     assert_eq!(told(&lea.discussion(&course).await)[1..], expected);
 }
 
@@ -103,23 +135,33 @@ async fn on_ne_relance_pas_une_reponse_qui_a_abouti() {
     assert_eq!(told(&lea.discussion(&course).await), ["tutor : ## Notion 1"]);
 }
 
+/// Même après une notion apprise : rien d'autre que cet échec ne dirait que la réponse n'est pas finie.
 #[tokio::test]
-async fn une_reponse_emportee_par_un_arret_brutal_se_relance() {
+async fn une_reponse_emportee_par_un_arret_brutal_se_dit_et_se_relance() {
     let mut world = world().await;
     let lea = world.visitor("lea");
     let course = lea.learns("Compter").await;
-    world.claude.play([Rule::always([Step::begin("Je com"), world.gate("jamais").step()])]);
+    let steps =
+        [Step::say("Juste."), Step::create("Addition", "2 + 3"), Step::begin("Je com"), world.gate("jamais").step()];
+    world.claude.play([Rule::always(steps)]);
     let mut page = lea.live(&course).await;
     lea.say(&course, "Cinq.").await;
     page.hears("Je com").await;
     world.cut();
     world.start();
 
-    assert_eq!(lea.courses().await[0]["awaiting"], "retry", "personne ne répond plus : cela se voit");
-    world.claude.play([Rule::always([Step::say("Juste.")])]);
+    let failed = failure(&lea, &course).await;
+    assert_eq!(told(&lea.discussion(&course).await)[1..4], ["learner : Cinq.", "tutor : Juste.", "learned : Addition"]);
+    assert!(!last_incident(&world).await.is_empty(), "la propriétaire le sait");
+    world.claude.play([Rule::always([Step::say("Je comprends.")])]);
     lea.retry(&course).await.ok();
     lea.live(&course).await.answered().await;
-    assert_eq!(told(&lea.discussion(&course).await)[1..], ["learner : Cinq.", "tutor : Juste."]);
+    let discussion = lea.discussion(&course).await;
+    assert!(!discussion.contains(&failed));
+    assert_eq!(told(&discussion).last().unwrap(), "tutor : Je comprends.");
+    // Un second démarrage n'invente pas un autre échec.
+    world.restart().await;
+    assert_eq!(lea.discussion(&course).await, discussion);
 }
 
 /// Une page débranchée pendant qu'on relance ne doit pas garder pour toujours un échec qui n'existe plus.
@@ -230,6 +272,86 @@ async fn un_jeton_refuse_se_dit_sans_promettre_que_reessayer_suffit() {
     assert_eq!(told(&lea.discussion(&course).await)[..2], ["tutor : ## Notion 1", "learner : Cinq."]);
 }
 
+/// Reprendre une session dont l'API refuse le contenu donnerait le même refus à chaque message, pour toujours.
+#[tokio::test]
+async fn ce_que_claude_refuse_ne_condamne_pas_le_parcours() {
+    let world = world().await;
+    let lea = world.visitor("lea");
+    let error = |status| Step::ApiError { status, text: "Refusé".into() };
+    for refusal in [error(400), error(413), Step::Declined] {
+        world.claude.play([Rule::on("bombe", [refusal])]);
+        let course = lea.learns("Compter").await;
+        lea.tells(&course, "Un.").await;
+        let refused = world.claude.last_call().options.session;
+        lea.tells(&course, "Une bombe.").await;
+        failure(&lea, &course).await;
+        assert!(!world.claude.sessions().contains(&refused), "la session refusée ne reste pas sur le disque");
+        lea.retry(&course).await.ok();
+        lea.live(&course).await.answered().await;
+        assert_eq!(said(&world.claude.last_call().message), "Une bombe.", "le même, si elle y tient");
+        lea.tells(&course, "Autre chose, alors.").await;
+        let call = world.claude.last_call();
+        assert!(!call.options.resume, "une session neuve");
+        assert_eq!(said(&call.message), "Autre chose, alors.", "seul le dernier message est donné");
+        let told = &call.message;
+        assert!(told.contains("Notion 1"), "il sait où ils en sont : {told}");
+        // Lequel de ces messages Claude refuse, on ne le sait pas : aucun ne revient.
+        assert!(!told.contains("bombe") && !told.contains("Explication 2."), "{told}");
+        assert_eq!(lea.courses().await[0]["awaiting"], "learner");
+    }
+}
+
+/// Il est encore dans la discussion. Le rappeler à une session neuve la ferait refuser à son tour, et ainsi de suite.
+#[tokio::test]
+async fn un_message_que_claude_a_refuse_n_est_jamais_rappele_au_tuteur() {
+    let world = world().await;
+    let lea = world.visitor("lea");
+    let course = lea.learns("Compter").await;
+    world.claude.play([Rule::on("bombe", [Step::ApiError { status: 400, text: "Refusé".into() }])]);
+    lea.tells(&course, "Une bombe.").await;
+    lea.tells(&course, "Autre chose, alors.").await;
+    world.claude.forget();
+    lea.tells(&course, "Et après ?").await;
+    let message = world.claude.last_call().message;
+    assert!(message.contains("Autre chose, alors.") && !message.contains("bombe"), "{message}");
+}
+
+/// Il peut refuser après coup ce que le tuteur lui-même vient d'écrire.
+#[tokio::test]
+async fn apres_un_refus_une_parole_du_tuteur_n_est_pas_redonnee_non_plus() {
+    let world = world().await;
+    let lea = world.visitor("lea");
+    let course = lea.learns("Compter").await;
+    let refusal = Step::ApiError { status: 400, text: "Refusé".into() };
+    world.claude.play([Rule::on("Un", [Step::say("Une recette."), Step::create("Addition", "2 + 3"), refusal])]);
+    lea.tells(&course, "Un.").await;
+    failure(&lea, &course).await;
+    lea.retry(&course).await.ok();
+    lea.live(&course).await.answered().await;
+    let message = world.claude.last_call().message;
+    assert!(message.contains("Addition") && !message.contains("recette"), "{message}");
+    assert_eq!(lea.courses().await[0]["awaiting"], "learner");
+}
+
+/// Le message suivant a pu échouer pour une tout autre raison : le relancer ne ramène pas celui d'avant.
+#[tokio::test]
+async fn relancer_apres_une_panne_ne_redonne_pas_un_message_refuse() {
+    let world = world().await;
+    let lea = world.visitor("lea");
+    let course = lea.learns("Compter").await;
+    world.claude.play([
+        Rule::on("bombe", [Step::ApiError { status: 400, text: "Refusé".into() }]),
+        Rule { once: true, ..Rule::on("Autre chose", [Step::crash("boum")]) },
+    ]);
+    lea.tells(&course, "Une bombe.").await;
+    lea.tells(&course, "Autre chose, alors.").await;
+    failure(&lea, &course).await;
+    lea.retry(&course).await.ok();
+    lea.live(&course).await.answered().await;
+    assert_eq!(said(&world.claude.last_call().message), "Autre chose, alors.");
+    assert_eq!(lea.courses().await[0]["awaiting"], "learner");
+}
+
 #[tokio::test]
 async fn une_erreur_de_l_api_se_relance() {
     let world = world().await;
@@ -253,6 +375,73 @@ async fn un_outil_que_l_on_n_a_pas_donne_arrete_le_tour() {
     failure(&lea, &course).await;
     assert_eq!(written(&events), "", "il n'a pas pu dire un mot");
     assert!(last_incident(&world).await.contains("Bash"));
+}
+
+/// Ses mots, tels que Claude Code les écrit.
+fn spoken(text: &str) -> [Value; 3] {
+    let delta = json!({ "type": "text_delta", "text": text });
+    let usage = json!({ "input_tokens": 2, "cache_creation_input_tokens": null, "cache_read_input_tokens": null });
+    [
+        json!({ "type": "stream_event", "event": { "type": "content_block_delta", "delta": delta } }),
+        json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": text }], "usage": usage } }),
+        json!({ "type": "result", "subtype": "success", "is_error": false, "result": text }),
+    ]
+}
+
+/// Une version de Claude Code qui dirait ses outils autrement pourrait en avoir donné d'autres.
+#[tokio::test]
+async fn un_tuteur_qui_parle_sans_avoir_dit_ses_outils_n_est_pas_ecoute() {
+    let world = world().await;
+    let lea = world.visitor("lea");
+    let course = lea.learns("Compter").await;
+    let unreadable = json!({ "type": "system", "subtype": "init", "tools": "Bash", "mcp_servers": ["cours"] });
+    for before in [vec![], vec![unreadable]] {
+        let raw = before.into_iter().chain(spoken("Je lis tes fichiers.")).collect();
+        world.claude.play([Rule { raw, ..Rule::default() }]);
+        let events = lea.tells(&course, "Cinq.").await;
+        failure(&lea, &course).await;
+        assert_eq!(written(&events), "");
+    }
+}
+
+/// Des comptes de jetons absents, un évènement inconnu : ce qu'on ne sait pas lire ne fait pas perdre le reste.
+#[tokio::test]
+async fn une_ligne_inattendue_ne_fait_pas_perdre_la_reponse() {
+    let world = world().await;
+    let lea = world.visitor("lea");
+    let course = lea.learns("Compter").await;
+    let tools: Vec<String> =
+        world.claude.tools().iter().map(|tool| format!("mcp__cours__{}", tool["name"].as_str().unwrap())).collect();
+    let init = json!({ "type": "system", "subtype": "init", "tools": tools, "mcp_servers": null });
+    let raw = [init, json!({ "type": "du_nouveau" }), json!("illisible")].into_iter().chain(spoken("Juste.")).collect();
+    world.claude.play([Rule { raw, ..Rule::default() }]);
+    lea.tells(&course, "Cinq.").await;
+    assert_eq!(told(&lea.discussion(&course).await)[1..], ["learner : Cinq.", "tutor : Juste."]);
+}
+
+/// Le disque est plein, la base verrouillée : la personne et la propriétaire l'apprennent, et rien ne se bloque.
+#[tokio::test]
+async fn une_reponse_que_la_base_refuse_se_dit_et_se_relance() {
+    let world = world().await;
+    let lea = world.visitor("lea");
+    let course = lea.learns("Compter").await;
+    // D'abord ses seuls messages ; puis tout sauf ceux de la personne, l'échec compris.
+    for refused in ["= 'tutor'", "<> 'learner'"] {
+        let full = format!(
+            "CREATE TRIGGER plein BEFORE INSERT ON entries WHEN NEW.kind {refused}
+             BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END"
+        );
+        world.database().execute(&full, []).unwrap();
+        lea.tells(&course, "Cinq.").await;
+        assert_eq!(lea.courses().await[0]["awaiting"], "retry");
+        assert!(last_incident(&world).await.contains("disk is full"));
+        world.database().execute("DROP TRIGGER plein", []).unwrap();
+        let before = lea.discussion(&course).await.len();
+        lea.retry(&course).await.ok();
+        lea.live(&course).await.answered().await;
+        let discussion = lea.discussion(&course).await;
+        assert_eq!((discussion.last().unwrap()["kind"].as_str(), discussion.len() >= before), (Some("tutor"), true));
+    }
 }
 
 #[tokio::test]

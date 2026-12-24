@@ -26,6 +26,8 @@ async fn ce_qui_n_existe_pas_est_introuvable() {
     }
     lea.get("/api/inconnu").await.refused(404, "not-found");
     lea.post("/parcours", serde_json::json!({})).await.refused(404, "not-found");
+    let unreadable = lea.get("/api/courses/%ff/live").await.status;
+    assert!((400..500).contains(&unreadable), "une adresse illisible n'est pas une panne : {unreadable}");
 }
 
 /// Quand elle change, une page ouverte sait qu'elle n'est plus celle du serveur.

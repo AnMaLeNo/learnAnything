@@ -91,8 +91,9 @@ async fn les_mois_passes_se_relisent_un_par_un() {
     let world = world().await;
     let (lea, ada) = (world.visitor("lea"), world.owner());
     lea.learns("Compter").await;
+    let hers = ada.get("/api/admin").await.ok()["people"][1].clone();
+    let person = hers["id"].as_i64().unwrap();
     let store = Store::open(&world.config.data.join(DATABASE)).unwrap();
-    let person = store.people().unwrap().into_iter().find(|person| !person.owner).unwrap().id;
     store.spend(person, Expense::Lesson(2.5), "2026-10", 1_792_000_000_000).unwrap();
 
     let current = jiff::ZonedDateTime::now().strftime("%Y-%m").to_string();
